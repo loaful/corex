@@ -947,3 +947,121 @@ func TestAnOwnedOnlyEndpointIsTheOwnersInItsOwnHub(t *testing.T) {
 		t.Fatalf("the owner after the escalation cleared the claim: %+v", x.Audience)
 	}
 }
+
+// The sweep reads an owner's binding as the claim recorded it: a channel
+// binding that closed and was opened again at a higher generation is the
+// ended binding the claim named, so the sweep escalates the occurrence as
+// owner_departed rather than holding a claim at a generation no process
+// binds.
+func TestTheSweepEscalatesAClaimWhoseBindingWasOpenedAgain(t *testing.T) {
+	e, key, hub, _ := channelSeatWorld(t)
+	ctx := context.Background()
+	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, HumanSurface: true, Notify: NotifyAll}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.TakeEpic(ctx, noEnv, TakeRequest{Hub: hub, Session: key.SessionID, Force: true, Asked: "let notes own it"}); err != nil {
+		t.Fatal(err)
+	}
+	at := e.Now().UTC()
+	row := keepAttentionRow(t, e, hub, key.SessionID, attentionStandsStill, "stands still", at, "still-1")
+	it := rowIntervention(t, e, key.SessionID, store.InterventionStandstill, row)
+	if _, err := e.ClaimIntervention(ctx, noEnv, InterventionClaimRequest{Hub: hub, Occurrence: it.ID}); err != nil {
+		t.Fatal(err)
+	}
+	gen := rowIntervention(t, e, key.SessionID, store.InterventionStandstill, row).Claim.Generation
+	if _, err := e.CloseEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, PID: channelPID}); err != nil {
+		t.Fatal(err)
+	}
+	if next := rowIntervention(t, e, key.SessionID, store.InterventionStandstill, row); next.Claim == nil || next.Claim.Generation != gen {
+		t.Fatalf("the claim after the binding opened again: %+v (was generation %d)", next.Claim, gen)
+	}
+	if err := e.escalateDueInterventions(ctx, core.NewHubKey(fakeServer, hub), at.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	x := rowIntervention(t, e, key.SessionID, store.InterventionStandstill, row)
+	if !x.Audience.EscalatedToHuman || x.WorkEpoch != 1 || x.Claim != nil || x.Handoff == nil || x.Handoff.Reason != reasonOwnerGone {
+		t.Fatalf("the occurrence after its binding opened again: %+v (handoff %+v)", x, x.Handoff)
+	}
+}
+
+// The sweep of one Hub reads the owner's binding in the Hub the claim names:
+// a same-id endpoint of another Hub the Epic is linked to, closed, is no
+// departure of an owner whose binding of its own Hub is live.
+func TestSweepingAnotherHubLeavesAnOwnersLiveClaimStanding(t *testing.T) {
+	e, key, hub, _ := channelSeatWorld(t)
+	ctx := context.Background()
+	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, HumanSurface: true, Notify: NotifyAll}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.TakeEpic(ctx, noEnv, TakeRequest{Hub: hub, Session: key.SessionID, Force: true, Asked: "let notes own it"}); err != nil {
+		t.Fatal(err)
+	}
+	at := e.Now().UTC()
+	row := keepAttentionRow(t, e, hub, key.SessionID, attentionStandsStill, "stands still", at, "still-1")
+	it := rowIntervention(t, e, key.SessionID, store.InterventionStandstill, row)
+	if _, err := e.ClaimIntervention(ctx, noEnv, InterventionClaimRequest{Hub: hub, Occurrence: it.ID}); err != nil {
+		t.Fatal(err)
+	}
+	other := physical(t, t.TempDir())
+	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: other}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: "notes", Hub: other, PID: channelPID + 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.CloseEndpoint(ctx, EndpointRequest{ID: "notes", Hub: other}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.PutLink(core.Link{Hub: core.NewHubKey(fakeServer, other), Epic: core.SessionKey{Server: fakeServer, SessionID: key.SessionID}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.escalateDueInterventions(ctx, core.NewHubKey(fakeServer, other), at.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	x := rowIntervention(t, e, key.SessionID, store.InterventionStandstill, row)
+	if x.Audience.EscalatedToHuman || x.Claim == nil || x.Claim.State != store.ClaimActive {
+		t.Fatalf("the occurrence after another Hub was swept: %+v (claim %+v)", x, x.Claim)
+	}
+}
+
+// A retry of the same claim is no renewal while the turn that took the
+// occurrence up has ended: the end of that turn escalates the occurrence in
+// the retry's place, and the association it was taken up under stands — the
+// turn the owner runs now does not replace it.
+func TestARetryOfAClaimWhoseTurnEndedEscalatesIt(t *testing.T) {
+	e, session, hub := humanQueueWorld(t)
+	at := e.Now().UTC()
+	owner := recordOf(t, e, "claude-09")
+	if err := e.Store.PutTurn(owner.Handle, store.TurnRecord{Seq: 4, Phase: core.TurnWorking, At: at, Incarnation: owner.lease.Incarnation}); err != nil {
+		t.Fatal(err)
+	}
+	row := keepAttentionRow(t, e, hub, session, attentionStandsStill, "stands still", at, "still-1")
+	id := rowIntervention(t, e, session, store.InterventionStandstill, row).ID
+	if _, err := ownerClaim(t, e, hub, id); err != nil {
+		t.Fatalf("the owner claims %s: %v", id, err)
+	}
+	if x := rowIntervention(t, e, session, store.InterventionStandstill, row); x.OwnerTurn == nil || x.OwnerTurn.Seq != 4 {
+		t.Fatalf("the turn the claim bound: %+v", x.OwnerTurn)
+	}
+	// Turn 4 ends in the ledger without its callback, and the owner runs
+	// turn 5 when it retries the claim.
+	if err := e.Store.PutTurn(owner.Handle, store.TurnRecord{Seq: 4, Phase: core.TurnIdle, At: at.Add(time.Second), Incarnation: owner.lease.Incarnation}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.PutTurn(owner.Handle, store.TurnRecord{Seq: 5, Phase: core.TurnWorking, At: at.Add(2 * time.Second), Incarnation: owner.lease.Incarnation}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ownerClaim(t, e, hub, id); codeOf(err) != fault.Conflict || reasonOf(err) != "intervention_escalated" {
+		t.Fatalf("a retry against a claim whose turn ended: %v", err)
+	}
+	x := rowIntervention(t, e, session, store.InterventionStandstill, row)
+	if !x.Audience.EscalatedToHuman || x.WorkEpoch != 1 || x.Claim != nil || x.OwnerTurn == nil || x.OwnerTurn.Seq != 4 {
+		t.Fatalf("the occurrence after the retry: %+v (turn %+v)", x, x.OwnerTurn)
+	}
+	if x.Handoff == nil || x.Handoff.Reason != reasonTurnEnded {
+		t.Fatalf("the handoff of the ended turn: %+v", x.Handoff)
+	}
+}

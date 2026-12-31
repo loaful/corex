@@ -592,11 +592,6 @@ func (e Env) escalateDueInterventions(ctx context.Context, hub core.HubKey, at t
 		if !slices.Contains(dirs, hub.Dir()) {
 			continue
 		}
-		hubKey, err := e.hubKeyFor(hub.Dir(), st.SessionID)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("the Hub key of %s: %w", st.SessionID, err))
-			continue
-		}
 		eps, err := e.humanEndpoints(dirs)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("the endpoints of %s: %w", st.SessionID, err))
@@ -621,12 +616,16 @@ func (e Env) escalateDueInterventions(ctx context.Context, hub core.HubKey, at t
 						return err
 					} else if ended {
 						reason = reasonTurnEnded
-					} else if seat := ownerSeatOf(*it); seat != "" {
-						departed, err := e.seatDeparted(hubKey, seat)
+					} else if pin, ok := ownerPinOf(*it); ok {
+						// The owner's departure is its binding's: the Hub and
+						// generation of a channel seat's claim, the
+						// incarnation of a pane seat's, never a bare seat id
+						// looked up in whichever Hub is being swept.
+						live, err := e.bindingStands(pin)
 						if err != nil {
 							return err
 						}
-						if departed {
+						if !live {
 							reason = reasonOwnerGone
 						}
 					}
