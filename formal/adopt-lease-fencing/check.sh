@@ -76,6 +76,8 @@ wall="$(tlc_elapsed "$t0" "$(tlc_now)")"
 printf 'adopt-lease-fencing: %d configurations, wall %ss\n' "$n" "$wall"
 if [ "$status" -ne 0 ]; then
 	printf 'FAIL: adopt-lease-fencing check did not pass\n' >&2
-	exit "$status"
+	# This suite reports any failing configuration as 1, as it did before the
+	# pool: a replay of AdoptLeaseMovedFinish.cfg answers 1, not TLC's 12.
+	exit 1
 fi
 printf 'PASS: adopt-lease-fencing (%d configurations)\n' "$n"
