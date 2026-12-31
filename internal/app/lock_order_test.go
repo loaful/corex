@@ -70,8 +70,10 @@ var knownFlockSites = map[string]string{
 	"(" + repoModulePath + "/internal/store.Store).LockNextProjectKeeper": "desk_keeper_next",
 	"(" + repoModulePath + "/internal/store.Store).UpdateProjectOpening":  "desk_opening",
 	"(" + repoModulePath + "/internal/store.Store).LockConsult":           "consult",
-	// A Hub's seats (its endpoints): a leaf, held for one read, change, and
-	// write of a seat record, and nothing else is taken inside it.
+	// A Hub's seats (its endpoints): held for one read, change, and write of
+	// a seat record, and by the claim of a channel seat across the commit of
+	// the claim, so the binding the claim names is still the binding when the
+	// claim is written. Nothing but an Epic's state lock is taken inside it.
 	"(" + repoModulePath + "/internal/store.Store).LockSeats":      "seats",
 	"(" + repoModulePath + "/internal/store.Store).LockConsultOp":  "consult_op",
 	"(" + repoModulePath + "/internal/store.Paths).lockStateStamp": "state_stamp",
