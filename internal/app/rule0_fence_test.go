@@ -211,6 +211,40 @@ func TestAFencedAgentReadsItsOwnEpic(t *testing.T) {
 	if code, reason := faultOf(e.OperatorGate(noEnv, core.LeadSelfReads)); code != fault.GuardDenied || reason != GuardExecutionFence {
 		t.Errorf("a record of another process: %s/%s, want guard_denied/%s", code, reason, GuardExecutionFence)
 	}
+	// A summon launches under its token, which is no handle: the agent it
+	// started is the record whose lease names the launch's own process,
+	// whatever that agent's handle. It reads its own Epic's grant, and
+	// another Epic's is none of its.
+	clearFence(t)
+	put(t, e, seed{Handle: "codex-06", Kind: core.Codex, Role: "reviewer", BlockID: "block:m",
+		SessionID: "session:epic", WindowID: "window:m", AgentPID: pid})
+	if err := (Env{}).registerLaunch(FenceSummon, "9f3ac1d2e4b5a607", store.Incarnation{PID: pid, StartTime: st}); err != nil {
+		t.Fatalf("registerLaunch: %v", err)
+	}
+	if err := e.OperatorGate(noEnv, core.MemberSelfReads); err != nil {
+		t.Errorf("the summoned member reading its own grant: %v", err)
+	}
+	if err := e.mayReadGrant(recordOf(t, e, "codex-06"), "session:other"); err == nil {
+		t.Errorf("the summoned member read the grant of another Epic")
+	}
+	if code, reason := faultOf(e.OperatorGate(noEnv, core.NoSelfReads)); code != fault.GuardDenied || reason != GuardExecutionFence {
+		t.Errorf("the Operator's commands under a summon: %s/%s, want guard_denied/%s", code, reason, GuardExecutionFence)
+	}
+}
+
+// clearFence removes every launch the registry holds, so the next launch of
+// the same process is the only one there.
+func clearFence(t *testing.T) {
+	t.Helper()
+	entries, err := os.ReadDir(fenceDir())
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	for _, d := range entries {
+		if err := os.Remove(filepath.Join(fenceDir(), d.Name())); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // Rule 0's launch fence is read from the process tree and the registry

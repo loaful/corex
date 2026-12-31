@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"syscall"
 
 	"github.com/loaful/corex/internal/core"
@@ -219,7 +220,11 @@ func (e Env) OpenEndpoint(ctx context.Context, r EndpointRequest) (EndpointResul
 	}
 	inc := store.Incarnation{PID: pid, StartTime: start}
 	res := EndpointResult{Endpoint: ep, DryRun: r.DryRun}
+	// The endpoint as this open found it, for a run that cannot exec: its own
+	// slice of the binding history, which EndBinding and AddBinding replace
+	// in place, and the rest of the record as it was then.
 	before := ep
+	before.Bindings = slices.Clone(ep.Bindings)
 	res.before = &before
 	now := e.Now().UTC()
 	if cur, has := ep.Current(); has {
@@ -365,9 +370,12 @@ func (e Env) EndpointExec(ctx context.Context, id, hub string, argv []string) er
 
 // restoreOwnBinding puts endpoint id of the Hub directory hub back as before,
 // when the binding in force is still the one `endpoint run` made (generation
-// gen, of this process): a command that could not exec leaves the endpoint
-// exactly as it was. A binding another open, close, or revoke changed since
-// is theirs, and stays.
+// gen, of this process): a command that could not exec leaves the endpoint's
+// binding, generation, and state as they were. Only what that open changed is
+// put back, the state, the generation, and the binding history; the record is
+// read again under the lock, so a registration update made since (its label,
+// its notification, its human surface) stays, and so does a binding another
+// open, close, or revoke made.
 func (e Env) restoreOwnBinding(ctx context.Context, id, hub string, gen int, before store.Endpoint) error {
 	_, dir, err := endpointArgs(id, hub)
 	if err != nil {
@@ -386,7 +394,10 @@ func (e Env) restoreOwnBinding(ctx context.Context, id, hub string, gen int, bef
 	if !inForce || b.Generation != gen || b.Process.PID != os.Getpid() || ep.State != store.EndpointOpen {
 		return nil
 	}
-	return e.Store.PutEndpoint(dir, before)
+	ep.Generation = before.Generation
+	ep.Bindings = slices.Clone(before.Bindings)
+	ep.State = before.State
+	return e.Store.PutEndpoint(dir, ep)
 }
 
 // endpointSeat is the seat a command descends from: one endpoint and the

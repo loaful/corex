@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
@@ -250,5 +251,52 @@ func TestAProjectAnswerGoesToTheChannelSeatThatAsked(t *testing.T) {
 	}
 	if len(*shown) != 0 {
 		t.Errorf("shown on the desktop: %q", *shown)
+	}
+}
+
+// A channel ring interrupted between the journal write and its own receipt is
+// told once: the note is its own identity in the Epic's state, so the retry
+// finds it already noted and publishes nothing new.
+func TestAChannelRingToldTwiceIsOneEvent(t *testing.T) {
+	e, key, hub, _ := channelSeatWorld(t)
+	ctx := context.Background()
+	if _, err := e.TakeEpic(ctx, noEnv, TakeRequest{Hub: hub, Session: key.SessionID, Force: true, Asked: "let notes own it"}); err != nil {
+		t.Fatalf("take: %v", err)
+	}
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "## Review queue\nPR #9\n"}); err != nil {
+		t.Fatal(err)
+	}
+	x, err := e.Store.HubInbox(hub)
+	if err != nil || len(x) != 1 {
+		t.Fatalf("the inbox: %+v %v", x, err)
+	}
+	// The receipt was lost after the journal write: the ring is unsettled
+	// again, and the entry is rung once more.
+	r := ringRecord(t, e, x[0])
+	if r.Seat != core.ChannelSeat("notes") || r.SeatedAt.IsZero() {
+		t.Fatalf("the settled receipt: %+v", r)
+	}
+	r.Seat, r.SeatedAt = "", time.Time{}
+	if err := e.Store.PutHubRing(r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ringOnce(ctx, x[0], false); err != nil {
+		t.Fatalf("ring again: %v", err)
+	}
+	if r = ringRecord(t, e, x[0]); r.Seat != core.ChannelSeat("notes") || r.SeatedAt.IsZero() {
+		t.Errorf("after the retry: %+v, want the seat settled", r)
+	}
+	w, err := e.WatchHub(ctx, noEnv, HubWatchRequest{Hub: hub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	told := 0
+	for _, c := range w.Changes {
+		if c.Event == eventSeatMessage && c.HubSeq == x[0].Seq && c.ToSeat == core.ChannelSeat("notes") {
+			told++
+		}
+	}
+	if told != 1 {
+		t.Errorf("the journal told the channel seat %d times, want once: %+v", told, w.Changes)
 	}
 }

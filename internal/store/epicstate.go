@@ -354,6 +354,11 @@ type EpicState struct {
 
 	OutboxSeq     int64         `json:"outbox_seq,omitempty"`
 	PendingOutbox []OutboxEntry `json:"pending_outbox,omitempty"`
+	// SeatNoted are the seat events this state has already noted, by their
+	// stable key (SeatNoteKey): a publisher that died between the journal and
+	// its own receipt publishes the note again to the same key, and the retry
+	// finds it here and appends nothing new.
+	SeatNoted []string `json:"seat_noted,omitempty"`
 	// Applied is each target Hub's published watermark: the highest outbox
 	// Seq its journal has kept.
 	Applied map[string]int64 `json:"applied_seq,omitempty"`
@@ -373,6 +378,13 @@ type SupervisorHealth struct {
 	RexReachable     bool           `json:"rex_reachable"`
 	DegradedReason   string         `json:"degraded_reason,omitempty"`
 	Unknown          jsontext.Value `json:",embed"`
+}
+
+// SeatNoteKey is the stable identity of a seat event: the event, the seat it
+// is for and from, and the Hub inbox entry it is about (0 for none). The same
+// key again is the same event, whatever outbox Seq another commit gives it.
+func SeatNoteKey(c Change) string {
+	return c.Event + "|" + string(c.ToSeat) + "|" + string(c.FromSeat) + "|" + strconv.FormatInt(c.HubSeq, 10)
 }
 
 // Note records c as a change of this commit, for the Hubs given (deduplicated

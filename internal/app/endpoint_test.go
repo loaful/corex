@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -505,4 +506,63 @@ func TestEndpointStoreRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	unlock()
+}
+
+// TestAFailedRunLeavesTheRestOfTheRecord: an `endpoint run` that cannot exec
+// puts back only what its own open changed, the binding history it ended and
+// the generation it spent. A registration update made while it was binding
+// stays, and the history of an earlier binding that had expired comes back
+// as it was, not as the run left it.
+func TestAFailedRunLeavesTheRestOfTheRecord(t *testing.T) {
+	e, hub := endpointWorld(t)
+	ctx := context.Background()
+	me := os.Getpid()
+	real := startTimeOf
+	startTimeOf = func(pid int) (int64, error) { return int64(pid) * 10, nil }
+	t.Cleanup(func() { startTimeOf = real })
+	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, Label: "the bridge"}); err != nil {
+		t.Fatal(err)
+	}
+	// A binding whose process is gone: still the last one on the record, and
+	// the one in force, until something opens beside it.
+	gone := me + 70001
+	if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, PID: gone}); err != nil {
+		t.Fatal(err)
+	}
+	ep, _, err := e.Store.EndpointOf(hub, "notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep.Bindings[len(ep.Bindings)-1].Process.StartTime++ // the pid names another incarnation now
+	if err := e.Store.PutEndpoint(hub, ep); err != nil {
+		t.Fatal(err)
+	}
+	before, _, _ := e.Store.EndpointOf(hub, "notes")
+	res, err := e.OpenEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub})
+	if err != nil || !res.Changed {
+		t.Fatalf("open: %+v %v", res, err)
+	}
+	if res.Endpoint.Generation != before.Generation+1 || len(res.Endpoint.Bindings) != 2 {
+		t.Fatalf("the open: generation %d, %d bindings, want %d and 2", res.Endpoint.Generation, len(res.Endpoint.Bindings), before.Generation+1)
+	}
+	// The user renames the endpoint while the run is binding it.
+	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, Label: "the bridge, renamed", Notify: NotifyOwned}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.restoreOwnBinding(ctx, "notes", hub, res.Endpoint.Generation, *res.before); err != nil {
+		t.Fatal(err)
+	}
+	after, _, err := e.Store.EndpointOf(hub, "notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Label != "the bridge, renamed" || after.Notify != NotifyOwned {
+		t.Errorf("the registration update: %+v, want the label and notify the user set", after)
+	}
+	if after.Generation != before.Generation || after.State != before.State || len(after.Bindings) != len(before.Bindings) {
+		t.Fatalf("after the failed run: generation %d, state %s, %d bindings, want %d, %s, %d", after.Generation, after.State, len(after.Bindings), before.Generation, before.State, len(before.Bindings))
+	}
+	if !reflect.DeepEqual(after.Bindings, before.Bindings) {
+		t.Errorf("the binding history after the failed run: %+v, want %+v", after.Bindings, before.Bindings)
+	}
 }

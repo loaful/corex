@@ -529,21 +529,20 @@ func (e Env) OperatorGate(getenv func(string) string, self core.SelfReads) error
 	return opErr
 }
 
-// fencedSelf is the agent a fenced command runs as: the launch entry names
-// its handle (an Epic's lead, a revived agent, an agent's own entry), and a
-// live record of that handle must name the launch's own process as its
-// lease's. nil for none: a launch that adopted nobody yet, a token that
-// names no handle, or a record of another process.
+// fencedSelf is the agent a fenced command runs as. What a launch names and
+// what it adopted are one thing: the agent whose lease names the launch's own
+// process. A launch of an Epic's lead or a revive names the handle it runs
+// under (f.Handle, or f.ID when that is a handle); a summon names its token,
+// which is no handle and names no agent, and the agent it started is the
+// record of that process just the same. A launch that adopted nobody yet has
+// no record of its process, and a record of another process is none of its:
+// nil for both.
 func (e Env) fencedSelf(f fenceEntry) (*agent, error) {
 	h := f.Handle
-	if h == "" {
-		h = core.Handle(f.ID)
-	}
-	if h == "" {
-		return nil, nil
-	}
-	if _, err := core.ParseHandle(string(h)); err != nil {
-		return nil, nil
+	if h == "" && f.Kind != FenceSummon {
+		if _, err := core.ParseHandle(f.ID); err == nil {
+			h = core.Handle(f.ID)
+		}
 	}
 	recs, err := e.agents()
 	if err != nil {
@@ -551,7 +550,10 @@ func (e Env) fencedSelf(f fenceEntry) (*agent, error) {
 	}
 	for i := range recs {
 		r := recs[i]
-		if r.Handle != h || !r.Live() || !placed(r) {
+		if !r.Live() || !placed(r) {
+			continue
+		}
+		if h != "" && r.Handle != h {
 			continue
 		}
 		if r.lease.Incarnation.Same(f.Process) {

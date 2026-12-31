@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/store"
@@ -167,8 +168,19 @@ func (e Env) noteSeatEvent(ctx context.Context, hub core.HubKey, session string,
 		_, err := e.Store.AppendSeatEvent(ctx, hub.Dir(), store.JournalEntry{At: at, Kind: store.JournalSeat, Event: c.Event, ToSeat: c.ToSeat, FromSeat: c.FromSeat, HubSeq: c.HubSeq})
 		return err
 	}
+	key := store.SeatNoteKey(c)
 	st, err := e.Store.CommitEpicState(ctx, session, at, func(st *store.EpicState) error {
+		// The note is its own identity, not the commit's: a publisher that
+		// died between the journal and the receipt that says so publishes
+		// the same note again, and it is found here and not appended twice.
+		if slices.Contains(st.SeatNoted, key) {
+			return nil
+		}
 		st.Note(at, []string{hub.Dir()}, c)
+		st.SeatNoted = append(st.SeatNoted, key)
+		if len(st.SeatNoted) > seatNotedMax {
+			st.SeatNoted = st.SeatNoted[len(st.SeatNoted)-seatNotedMax:]
+		}
 		return nil
 	})
 	if err != nil {
@@ -176,3 +188,7 @@ func (e Env) noteSeatEvent(ctx context.Context, hub core.HubKey, session string,
 	}
 	return e.publishPending(ctx, st)
 }
+
+// seatNotedMax is how many seat notes a state remembers as noted: a retry
+// follows the crash it recovers from at once, so the last few are enough.
+const seatNotedMax = 64
