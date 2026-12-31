@@ -132,8 +132,11 @@ type InterventionClaim struct {
 	// an agent adopted in a pane, channel:<id> for a registered endpoint.
 	Seat string `json:"seat,omitempty"`
 	// Generation is the endpoint binding's generation the claim was made
-	// under, for a channel seat.
+	// under, and Hub the Hub directory that binding is of, for a channel
+	// seat: an endpoint id is of one Hub, and two Hubs may each have an
+	// endpoint of one id.
 	Generation   int        `json:"generation,omitempty"`
+	Hub          string     `json:"hub,omitempty"`
 	WorkEpoch    int64      `json:"work_epoch,omitempty"`
 	State        string     `json:"state"`
 	ClaimedAt    *time.Time `json:"claimed_at,omitempty"`
@@ -166,13 +169,14 @@ type InterventionHandoff struct {
 	Unknown jsontext.Value `json:",embed"`
 }
 
-// InterventionTurn is the turn of the owner an occurrence was rung to: the
-// handle whose turn ledger it is, the seq of the turn that ran then (a turn
-// that began after it is the occurrence's), and the incarnation the owner
-// ran as.
+// InterventionTurn is the turn of the owner that took the occurrence up: the
+// handle whose turn ledger it is, the seq of that turn, and the incarnation
+// the owner ran as. The end of that very turn (the same handle, seq, and
+// incarnation) with the occurrence still open escalates it; the end of any
+// other turn does not.
 type InterventionTurn struct {
 	Handle      core.Handle `json:"handle,omitempty"`
-	After       uint64      `json:"after,omitempty"`
+	Seq         uint64      `json:"seq,omitempty"`
 	Incarnation string      `json:"incarnation,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
@@ -189,13 +193,18 @@ type InterventionDelivery struct {
 	// id is of one Hub, and two Hubs may each have an endpoint of one id.
 	Hub string `json:"hub,omitempty"`
 	// Endpoint is the endpoint id of the slot, of the occurrence's Hub.
-	Endpoint   string     `json:"endpoint,omitempty"`
-	Generation int        `json:"generation,omitempty"`
-	Attempt    int        `json:"attempt,omitempty"`
-	State      string     `json:"state"`
-	ChosenAt   time.Time  `json:"chosen_at,omitzero"`
-	BegunAt    *time.Time `json:"begun_at,omitempty"`
-	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+	Endpoint   string `json:"endpoint,omitempty"`
+	Generation int    `json:"generation,omitempty"`
+	Attempt    int    `json:"attempt,omitempty"`
+	// Selection is the token of this choice of the slot: chosen again (its
+	// lease ran out, its endpoint could not be told, its facts changed), the
+	// slot is another choice, and the begin of the choice before it is
+	// refused (delivery_slot_moved).
+	Selection string     `json:"selection,omitempty"`
+	State     string     `json:"state"`
+	ChosenAt  time.Time  `json:"chosen_at,omitzero"`
+	BegunAt   *time.Time `json:"begun_at,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	// Ref is the endpoint's own reference for what it sent.
 	Ref string `json:"ref,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
@@ -273,9 +282,13 @@ type Intervention struct {
 	Sources     []InterventionSource `json:"sources,omitempty"`
 	AmendID     string               `json:"amend_id,omitempty"`
 	HandBackSeq int                  `json:"hand_back_seq,omitempty"`
-	Subject     string               `json:"subject,omitempty"`
-	Summary     string               `json:"summary,omitempty"`
-	Choices     []string             `json:"choices,omitempty"`
+	// HandBackDigest and GrantRevision are the hand-back and the grant head
+	// the occurrence opened against: what a factual handoff names.
+	HandBackDigest string   `json:"hand_back_digest,omitempty"`
+	GrantRevision  int      `json:"grant_revision,omitempty"`
+	Subject        string   `json:"subject,omitempty"`
+	Summary        string   `json:"summary,omitempty"`
+	Choices        []string `json:"choices,omitempty"`
 	// Answer is the answer admitted for an occurrence a reply answers (a
 	// lead's question, a lead's flag): the one reply allowed to answer it.
 	// Once one reply holds it, no other answers it, whoever asks. nil for an

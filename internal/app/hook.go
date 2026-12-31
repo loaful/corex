@@ -576,8 +576,8 @@ func (e Env) recordTurn(ctx context.Context, rec agent, phase core.TurnPhase, in
 				seq++
 			}
 		} else if ok && prev.Incarnation.Same(inc) && prev.Phase == core.TurnWorking {
-			// A turn that ended: the occurrences whose owner was rung during
-			// it (the ring came before this turn began) escalate if still open.
+			// A turn that ended: the occurrences this very turn took up and
+			// left open escalate.
 			ended = seq
 		}
 		out := store.TurnRecord{
@@ -602,7 +602,7 @@ func (e Env) recordTurn(ctx context.Context, rec agent, phase core.TurnPhase, in
 		return nil
 	}
 	if ended > 0 {
-		e.turnEnded(ctx, rec.Handle, ended)
+		e.turnEnded(ctx, rec.Handle, ended, incarnationKey(inc))
 	}
 	return pending
 }

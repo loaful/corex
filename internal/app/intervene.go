@@ -285,6 +285,20 @@ func (e Env) openInterventionUnless(ctx context.Context, r InterventionRequest, 
 			By: r.By, Incarnation: r.Incarnation, Pane: r.Pane, Hub: r.Hub, Sources: sources, AmendID: r.AmendID, HandBackSeq: r.HandBackSeq,
 			Subject: r.Subject, Summary: r.Summary, Choices: slices.Clip(r.Choices), OpenedAt: at,
 		}
+		// The publication tuple the occurrence is about, recorded once as it
+		// opened: the hand-back it names (its digest) and the grant revision
+		// that hand-back declared, so a handoff later names the evidence as
+		// it was rather than as the grant head stands then.
+		it.GrantRevision = st.GrantRevision
+		if r.HandBackSeq != 0 {
+			hb, has, err := e.Store.HandBack(r.Session)
+			if err != nil {
+				return err
+			}
+			if has && hb.Seq == r.HandBackSeq {
+				it.HandBackDigest, it.GrantRevision = hb.Digest, hb.DeclaredRevision()
+			}
+		}
 		if r.ResolvedReason == "" {
 			it.Answer = r.Answer
 			switch aud.Tier {
@@ -292,7 +306,16 @@ func (e Env) openInterventionUnless(ctx context.Context, r InterventionRequest, 
 				// Offered to the occurrence's owner in the commit that opens
 				// it, pinned to the owner's seat and binding: the owner need
 				// not call `hub claim` to have the one claim; it takes it up,
-				// and no other seat can.
+				// and no other seat can. An occurrence no live owner can be
+				// offered to enters the human queue in the same commit: an
+				// open occurrence with no offer standing would name no one
+				// who may take it up.
+				if claim == nil {
+					it.Audience.EscalatedToHuman = true
+					it.Handoff = factualHandoff(it, st, reasonNoLiveOwner)
+					it.Delivery = slotFor(it, eps, at)
+					break
+				}
 				it.Claim = claim
 				if ownerTarget != "" {
 					it.Audience.OwnerTarget = ownerTarget
@@ -426,33 +449,34 @@ func (e Env) noteInterventionRoute(ctx context.Context, x store.HubInboxEntry, o
 			if it.Claim != nil && it.Claim.State == store.ClaimOffered {
 				// The owner the route reached is who the offer is pinned to,
 				// while the offer stands: a seat the route named, or the pane
-				// seat of the handle it named.
+				// seat of the handle it named. A channel seat is pinned to
+				// the endpoint of this row's Hub — an endpoint id is of one
+				// Hub — at the generation of the binding it holds now.
 				seat := core.Seat(owner)
 				if o.ToSeat != "" {
 					seat = o.ToSeat
 				} else if o.To != "" {
 					seat = core.PaneSeat(o.To)
 				}
-				if seat != "" && (string(seat) != it.Claim.Seat || seat.Kind() == "channel" && it.Claim.Generation == 0) {
-					it.Claim.Seat = string(seat)
+				if seat != "" {
+					pin := store.InterventionClaim{Seat: string(seat)}
 					if seat.Kind() == "channel" {
-						if gen, ok := e.endpointGenOf(seat.ChannelID()); ok {
-							it.Claim.Generation = gen
+						ep, ok, err := e.endpointOfHub(x.HubKey, seat.ChannelID())
+						if err != nil {
+							return err
+						}
+						if !ok {
+							pin.Seat = ""
+						} else {
+							pin.Generation, pin.Hub = ep.Generation, EndpointHubDir(ep)
 						}
 					}
-					if !slices.Contains(updated, it.ID) {
-						updated = append(updated, it.ID)
+					if pin.Seat != "" && (pin.Seat != it.Claim.Seat || pin.Generation != it.Claim.Generation || !sameHubDir(pin.Hub, it.Claim.Hub)) {
+						it.Claim.Seat, it.Claim.Generation, it.Claim.Hub = pin.Seat, pin.Generation, pin.Hub
+						if !slices.Contains(updated, it.ID) {
+							updated = append(updated, it.ID)
+						}
 					}
-				}
-			}
-			if o.Route == routeOwnerHeard && o.To != "" && it.OwnerTurn == nil {
-				// The turn the owner was in when the ring reached it: a turn
-				// that begins after it is the occurrence's, and its end with
-				// the occurrence still open escalates it. The turn that was
-				// already running is not the occurrence's.
-				it.OwnerTurn = &store.InterventionTurn{Handle: o.To, After: e.turnSeqOf(o.To), Incarnation: e.incarnationOf(o.To)}
-				if !slices.Contains(updated, it.ID) {
-					updated = append(updated, it.ID)
 				}
 			}
 			if it.Audience.EscalateAt != nil && !it.Audience.EscalatedToHuman && (routeProvesNoOwner(o.Route) || o.Route == routeRingFailed) {

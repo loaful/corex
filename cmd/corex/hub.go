@@ -338,7 +338,7 @@ func hubDelivery(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	ctx, cancel := within(c, 30*time.Second)
 	defer cancel()
 	res, err := env.ReportDelivery(ctx, c.Getenv, app.DeliveryRequest{
-		Hub: in.Str("hub"), Occurrence: in.Arg("intervention"), State: in.Str("state"), Ref: in.Str("ref"), DryRun: in.DryRun()})
+		Hub: in.Str("hub"), Occurrence: in.Arg("intervention"), State: in.Str("state"), Selection: in.Str("selection"), Ref: in.Str("ref"), DryRun: in.DryRun()})
 	if err != nil {
 		return cli.Result{}, err
 	}

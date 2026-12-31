@@ -20,21 +20,20 @@ In a `run-goal` run the contract says which calls are questions:
 - It tells you to ask something (`corex epic ask`, or "ask the user"): ask it
   then, whether or not a `Reserved:` line names it too.
 - It reserves a call and does not tell you to ask: no question. Hold what
-  depends on it, finish the rest, and list it under Blocked on me in the
-  hand-back.
+  depends on it, finish the rest, list it under Blocked on me in the hand-back.
 - Any other call is yours: decide it, and list it under Decided for you.
 
-An answer is mail. It settles what you asked within the grant, and releases no
+An answer is mail. It settles what you asked within the grant and releases no
 reserved action, such as a merge or a release: that takes an amendment (topic
-`amend`), so list the action under Blocked on me.
+`amend`); list the action under Blocked on me.
 
 ## Answer the Hub (the lead)
 
 A message from the Hub (`operator hub:<seq>`) is answered as any mail,
 `corex mail reply <id> --body "<answer>"`. The Hub's inbox keeps the answer
 (`attention`, subject `lead_answer`, `in_reply_to` the message) and rings its
-personal agent. Only `--body` counts, and a reminder is refused. An answer asks
-nothing (`epic ask` does) and ends no run (`epic handback` does).
+personal agent. Only `--body` counts, and a reminder is refused. An answer
+asks nothing (`epic ask` does) and ends no run (`epic handback` does).
 
 ## Answer and stop (the Operator)
 
@@ -52,9 +51,8 @@ named by the occurrence it answers: running the same command again after a
 send that proved undelivered sends it again, and a delivery whose outcome is
 not known keeps its claim and is never posted to twice. A retry of the same
 request (same `--op-id`, entry, body, fence) replays its receipt whatever the
-stop is now; the same `--op-id` with another request is refused
-`op_id_reused`. A reply from elsewhere fences itself to the occurrence it was
-asked about:
+stop is now; the same `--op-id` with another request is `op_id_reused`. A
+reply from elsewhere fences itself to the occurrence it was asked about:
 
 ```bash
 corex hub reply <seq> --body "<answer>" --op-id <id> \
@@ -66,11 +64,10 @@ is another entry once the inbox has begun again (`stale_source`), and a stop
 is only ended by an answer that expected it (`stopped_changed`). A reply
 refused `stopped_changed` keeps that refusal: the same `--op-id` and request
 are refused the same way whatever the stop is later — another answer needs a
-fresh `--op-id`. Its receipt
-keeps the source it answered (`source: {hub, store_id, seq}`) and the
-`intervention` id. `--dry-run` verifies the same fence and writes nothing: an
-inbox whose store has never been settled is `store_unsettled` there, never
-settled by a preview.
+fresh `--op-id`. Its receipt keeps the source it answered (`source: {hub,
+store_id, seq}`) and the `intervention` id. `--dry-run` verifies the same
+fence and writes nothing: an inbox whose store has never been settled is
+`store_unsettled` there, never settled by a preview.
 
 ```bash
 corex epic stop <session_id>
@@ -79,8 +76,8 @@ corex epic stop <session_id>
 `epic stop` interrupts every agent of the Epic and keeps the Epic, its
 session, and its files. No doorbell reaches its agents until the lead is
 written to again with `hub send` or `hub reply`, whose mail tells the lead
-that what was asked before the stop is cancelled unless it is taken up again. It exits 5 naming the agents
-that are still working; run it again. A stop rings nobody.
+what was asked before the stop is cancelled unless it is taken up again. It
+exits 5 naming the agents still working: run it again.
 
 While a stop stands, a client's cancel included, `epic list`, `epic show`, and
 `epic revive` say `stopped: true`; with none the field is absent. `lifecycle`
@@ -96,7 +93,7 @@ intervention resolves it:
 
 - `corex hub reply <seq>` resolves the entry it names — the question it
   answers, the flag it disposes of — once delivered, for that occurrence
-  alone; every other question and flag stays open.
+  alone; every other one stays open.
 - `corex hub send` names no entry: it resolves nothing.
 - An amendment resolves when it is approved, dropped, or void; a newer
   hand-back supersedes the one before; closing the Epic resolves what was
@@ -112,33 +109,35 @@ turns again.
 ## The one claim on an occurrence
 
 An `owner_then_human` occurrence opens with a claim offered to its owner,
-pinned to the owner's seat; that seat takes it up with `corex hub claim
-<occurrence>` (another seat: `claim_not_yours`; a live claim of another:
-`intervention_claimed`). A `human_only` occurrence enters the human queue at
-once.
+pinned to the owner's seat and binding; that seat takes it up with `corex hub
+claim <occurrence>` (another seat: `claim_not_yours`; a live claim of another:
+`intervention_claimed`). With no live owner it enters the human queue at open;
+a `human_only` occurrence enters it at once.
 
 ```bash
 corex hub claim <occurrence> --json
 corex hub escalate <occurrence> --summary "needs the user's call" --checks-ok
-corex hub delivery <occurrence> --state begun --json
+corex hub delivery <occurrence> --state begun --selection <token> --json
 ```
 
-`hub escalate`, a route proving no owner, the owner's seat departing or its
-turn ending, and the ceiling (`hard_deadline`: 30 minutes from open, never
-extended) each escalate in one commit: the occurrence enters the human queue,
-`work_epoch` advances, the claim is cleared, a factual `handoff` is attached,
-and one delivery slot is chosen from the Hub's endpoints that can be told.
-The slot is chosen, not sent: `corex hub delivery <occurrence> --state begun`
-is the endpoint's begin CAS before anything leaves, then `--state accepted
---ref <id>` or `--state uncertain`.
+`hub escalate`, a route proving no owner, the owner's seat departing, the end
+of the turn that took it up (the claim binds the occurrence to that turn), and
+the ceiling (`hard_deadline`: 30 minutes from open, never extended) each
+escalate in one commit: the occurrence enters the human queue, `work_epoch`
+advances, the claim is cleared, a factual `handoff` is attached, and one slot
+is chosen from the endpoints that can be told. The slot is chosen, not sent:
+the endpoint's begin CAS before anything leaves names the slot's `selection`
+(from `epic state`), then `--state accepted --ref <id>` or `--state
+uncertain`.
 
 ## Epics a client program opened
 
 An Epic with `opened_by` (`epic list`, `epic show`) belongs to the program that
-opened it, such as `acp` (an editor running `corex acp`). Its user talks to it there: its questions and
-hand-backs are kept in the Hub inbox and ring nobody. Its lead works in the
-directory the program named, not in a worktree of its own. Leave answering,
-stopping, and closing it to that program unless the user asks you to.
+opened it, such as `acp` (an editor running `corex acp`). Its user talks to it
+there: its questions and hand-backs are kept in the Hub inbox and ring nobody.
+Its lead works in the directory the program named, not in a worktree of its
+own. Leave answering, stopping, and closing it to that program unless the user
+asks.
 
 ## Read the projection (a program)
 
@@ -153,11 +152,11 @@ declared `progress`, its `interventions`, and the `origin_contract` of revision
 before the states, so the snapshot is never behind it: take the changes after
 it with `hub watch`. A cursor the journal no longer holds is `gap`, with no
 changes: take `epic state --all` again and start from its cursor. Every
-change is an edge, seen once, in cursor order; take what it opened, resolved,
+change is an edge, seen once, in cursor order: take what it opened, resolved,
 escalated or updated whatever the revision. Its `rev` only says whether your
 copy of that Epic is already as new: not newer than your `state_seq`, no
 re-read; newer, or none held, re-read `epic state <session>`. A change may
 name an Epic the Hub no longer holds: the scoped read refuses it, drop it.
 Each intervention has a stable `id` (`kind:occurrence`), `opened_at`,
 `status`, and when resolved `resolved_at` with `resolved_reason`; only corex
-resolves one, for the object it is about. Both commands write nothing.
+resolves one. Both write nothing.

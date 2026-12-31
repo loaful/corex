@@ -177,26 +177,35 @@ func TestTheDeliverySlotIsBegunByItsEndpointBeforeItSends(t *testing.T) {
 	ctx := context.Background()
 	at := e.Now().UTC()
 	row := keepAttentionRow(t, e, hub, session, attentionQuestion, "Which branch?", at, "question-1")
-	id := rowIntervention(t, e, session, store.InterventionLeadQuestion, row).ID
+	it0 := rowIntervention(t, e, session, store.InterventionLeadQuestion, row)
+	id := it0.ID
+	if it0.Delivery == nil || it0.Delivery.Selection == "" {
+		t.Fatalf("the slot chosen at open names no selection: %+v", it0.Delivery)
+	}
+	sel := it0.Delivery.Selection
 
 	realAnc := e.Ancestors
 	e.Ancestors = jobAncestors
-	if _, err := e.ReportDelivery(ctx, userEnv, DeliveryRequest{Hub: hub, Occurrence: id, State: store.SlotBegun}); codeOf(err) != fault.Conflict || reasonOf(err) != "delivery_not_yours" {
+	if _, err := e.ReportDelivery(ctx, userEnv, DeliveryRequest{Hub: hub, Occurrence: id, State: store.SlotBegun, Selection: sel}); codeOf(err) != fault.Conflict || reasonOf(err) != "delivery_not_yours" {
 		t.Fatalf("the user reporting a delivery slot: %v", err)
 	}
 	e.Ancestors = realAnc
 	block := recordOf(t, e, "claude-09").BlockID
-	if _, err := asPane(e, block).ReportDelivery(ctx, paneEnv(block), DeliveryRequest{Hub: hub, Occurrence: id, State: store.SlotBegun}); codeOf(err) != fault.Conflict || reasonOf(err) != "delivery_not_yours" {
+	if _, err := asPane(e, block).ReportDelivery(ctx, paneEnv(block), DeliveryRequest{Hub: hub, Occurrence: id, State: store.SlotBegun, Selection: sel}); codeOf(err) != fault.Conflict || reasonOf(err) != "delivery_not_yours" {
 		t.Fatalf("a pane seat reporting a delivery slot: %v", err)
 	}
-	res, err := e.ReportDelivery(ctx, noEnv, DeliveryRequest{Hub: hub, Occurrence: id, State: store.SlotBegun})
+	// The begin of a choice other than the slot's own sends nothing.
+	if _, err := e.ReportDelivery(ctx, noEnv, DeliveryRequest{Hub: hub, Occurrence: id, State: store.SlotBegun, Selection: "another-choice"}); codeOf(err) != fault.Conflict || reasonOf(err) != "delivery_slot_moved" {
+		t.Fatalf("the begin of a choice the slot is not: %v", err)
+	}
+	res, err := e.ReportDelivery(ctx, noEnv, DeliveryRequest{Hub: hub, Occurrence: id, State: store.SlotBegun, Selection: sel})
 	if err != nil {
 		t.Fatalf("the endpoint begins the delivery: %v", err)
 	}
-	if res.State != store.SlotBegun || res.Attempt != 1 || !res.Changed || res.BegunAt == nil {
+	if res.State != store.SlotBegun || res.Attempt != 1 || !res.Changed || res.BegunAt == nil || res.Selection != sel {
 		t.Fatalf("the begin: %+v", res)
 	}
-	if again, err := e.ReportDelivery(ctx, noEnv, DeliveryRequest{Hub: hub, Occurrence: id, State: store.SlotBegun}); err != nil || again.Changed || again.Attempt != 1 {
+	if again, err := e.ReportDelivery(ctx, noEnv, DeliveryRequest{Hub: hub, Occurrence: id, State: store.SlotBegun, Selection: sel}); err != nil || again.Changed || again.Attempt != 1 {
 		t.Fatalf("the same begin again: %+v %v", again, err)
 	}
 	unc, err := e.ReportDelivery(ctx, noEnv, DeliveryRequest{Hub: hub, Occurrence: id, State: store.SlotUncertain})
@@ -232,7 +241,7 @@ func TestTheDeliverySlotIsBegunByItsEndpointBeforeItSends(t *testing.T) {
 	if _, err := e.resolveInterventions(ctx, session, at, func(store.Intervention) string { return resolveDisposed }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.ReportDelivery(ctx, noEnv, DeliveryRequest{Hub: hub, Occurrence: id, State: store.SlotBegun}); codeOf(err) != fault.Conflict || reasonOf(err) != "already_resolved" {
+	if _, err := e.ReportDelivery(ctx, noEnv, DeliveryRequest{Hub: hub, Occurrence: id, State: store.SlotBegun, Selection: sel}); codeOf(err) != fault.Conflict || reasonOf(err) != "already_resolved" {
 		t.Fatalf("the begin of a resolved occurrence: %v", err)
 	}
 }
@@ -250,8 +259,9 @@ func TestTheSweepMovesASlotItsEndpointCannotTake(t *testing.T) {
 	key := core.NewHubKey(fakeServer, hub)
 
 	// The slot's lease runs out: the begin is refused before anything leaves.
+	sel := rowIntervention(t, e, session, store.InterventionLeadQuestion, row).Delivery.Selection
 	e.Now = func() time.Time { return at.Add(deliverySlotTTL + time.Second) }
-	if _, err := e.ReportDelivery(ctx, noEnv, DeliveryRequest{Hub: hub, Occurrence: id, State: store.SlotBegun}); codeOf(err) != fault.Conflict || reasonOf(err) != "delivery_slot_expired" {
+	if _, err := e.ReportDelivery(ctx, noEnv, DeliveryRequest{Hub: hub, Occurrence: id, State: store.SlotBegun, Selection: sel}); codeOf(err) != fault.Conflict || reasonOf(err) != "delivery_slot_expired" {
 		t.Fatalf("the begin of a slot that ran out: %v", err)
 	}
 	// The chosen endpoint is closed and a replacement opened: the sweep moves
@@ -274,7 +284,7 @@ func TestTheSweepMovesASlotItsEndpointCannotTake(t *testing.T) {
 	}
 	// A begun attempt is never moved by the sweep.
 	e.Ancestors = func() ([]proc, error) { return []proc{{PID: channelPID + 7, Name: "other"}}, nil }
-	if _, err := e.ReportDelivery(ctx, noEnv, DeliveryRequest{Hub: hub, Occurrence: id, State: store.SlotBegun}); err != nil {
+	if _, err := e.ReportDelivery(ctx, noEnv, DeliveryRequest{Hub: hub, Occurrence: id, State: store.SlotBegun, Selection: it.Delivery.Selection}); err != nil {
 		t.Fatalf("the replacement begins the delivery: %v", err)
 	}
 	if _, err := e.CloseEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub}); err != nil {
@@ -343,32 +353,44 @@ func TestAnOwnersHandoffNamesThePublishedHandBack(t *testing.T) {
 	}
 }
 
-// The turn of the owner an occurrence was rung to: a turn that was already
-// running when the ring arrived ends nothing; a turn that began after the
-// ring, ending with the occurrence still open, escalates it.
-func TestATurnThatBeganAfterTheRingEscalatesTheOccurrence(t *testing.T) {
+// The turn of the owner that took an occurrence up: the owner's claim binds
+// the occurrence to the turn it was taken in (the handle, the seq, and the
+// incarnation), and the end of that very turn with the occurrence still open
+// escalates it. The end of any other turn — another seq, another handle,
+// another incarnation — escalates nothing, and an occurrence the owner never
+// took up is bound to no turn at all.
+func TestTheTurnThatTookTheOccurrenceUpEscalatesItWhenItEnds(t *testing.T) {
 	e, session, hub := humanQueueWorld(t)
 	ctx := context.Background()
 	at := e.Now().UTC()
-	// The owner is in a turn when the ring arrives.
 	owner := recordOf(t, e, "claude-09")
+	inc := incarnationKey(owner.lease.Incarnation)
+	other := store.Incarnation{PID: owner.lease.Incarnation.PID + 1, StartTime: owner.lease.Incarnation.StartTime}
+	// The owner is in a turn when it takes the occurrence up.
 	if err := e.Store.PutTurn(owner.Handle, store.TurnRecord{Seq: 4, Phase: core.TurnWorking, At: at, Incarnation: owner.lease.Incarnation}); err != nil {
 		t.Fatal(err)
 	}
 	row := keepAttentionRow(t, e, hub, session, attentionStandsStill, "stands still", at, "still-1")
-	e.noteInterventionRoute(ctx, row, ringOutcome{Status: ringDelivered, To: "claude-09", Route: routeOwnerHeard})
+	id := rowIntervention(t, e, session, store.InterventionStandstill, row).ID
+	if _, err := ownerClaim(t, e, hub, id); err != nil {
+		t.Fatalf("the owner claims %s: %v", id, err)
+	}
 	it := rowIntervention(t, e, session, store.InterventionStandstill, row)
-	if it.OwnerTurn == nil || it.OwnerTurn.Handle != owner.Handle || it.OwnerTurn.After != 4 {
-		t.Fatalf("the turn the owner was rung in: %+v", it.OwnerTurn)
+	if it.OwnerTurn == nil || it.OwnerTurn.Handle != owner.Handle || it.OwnerTurn.Seq != 4 || it.OwnerTurn.Incarnation != inc {
+		t.Fatalf("the turn the owner took the occurrence up in: %+v", it.OwnerTurn)
 	}
-	// That turn ends: it began before the ring, so nothing escalates.
-	e.turnEnded(ctx, owner.Handle, 4)
+	// A later turn ends, another handle's turn ends, and the turn of another
+	// process with the same seq ends: none of them is the turn that took the
+	// occurrence up.
+	e.turnEnded(ctx, owner.Handle, 5, inc)
+	e.turnEnded(ctx, core.Handle("claude-10"), 4, inc)
+	e.turnEnded(ctx, owner.Handle, 4, incarnationKey(other))
 	if x := rowIntervention(t, e, session, store.InterventionStandstill, row); x.Audience.EscalatedToHuman {
-		t.Fatalf("a turn that was already running escalated the occurrence: %+v", x)
+		t.Fatalf("a turn that did not take the occurrence up escalated it: %+v", x)
 	}
-	// The next turn begins after the ring and ends with the occurrence still
-	// open: it escalates, with a factual handoff and the slot chosen.
-	e.turnEnded(ctx, owner.Handle, 5)
+	// That very turn ends with the occurrence still open: it escalates, with
+	// a factual handoff and the slot chosen.
+	e.turnEnded(ctx, owner.Handle, 4, inc)
 	x := rowIntervention(t, e, session, store.InterventionStandstill, row)
 	if !x.Audience.EscalatedToHuman || x.WorkEpoch != 1 || x.Claim != nil {
 		t.Fatalf("the occurrence after its owner's turn ended: %+v", x)
@@ -378,6 +400,33 @@ func TestATurnThatBeganAfterTheRingEscalatesTheOccurrence(t *testing.T) {
 	}
 	if x.Delivery == nil || x.Delivery.Endpoint != "notes" {
 		t.Fatalf("the slot of the turn's end: %+v", x.Delivery)
+	}
+}
+
+// An occurrence the owner was rung to but never took up is bound to no turn:
+// the end of the owner's next turn, prompted by something else entirely,
+// escalates nothing — the occurrence stays offered to its owner until its
+// ceiling.
+func TestATurnTheOwnerNeverTookTheOccurrenceUpInEndsNothing(t *testing.T) {
+	e, session, hub := humanQueueWorld(t)
+	ctx := context.Background()
+	at := e.Now().UTC()
+	owner := recordOf(t, e, "claude-09")
+	inc := incarnationKey(owner.lease.Incarnation)
+	row := keepAttentionRow(t, e, hub, session, attentionStandsStill, "stands still", at, "still-1")
+	e.noteInterventionRoute(ctx, row, ringOutcome{Status: ringDelivered, To: "claude-09", Route: routeOwnerHeard})
+	// The owner's next turn: an unrelated prompt, ending with the occurrence
+	// unread and unclaimed.
+	if err := e.Store.PutTurn(owner.Handle, store.TurnRecord{Seq: 5, Phase: core.TurnWorking, At: at, Incarnation: owner.lease.Incarnation}); err != nil {
+		t.Fatal(err)
+	}
+	e.turnEnded(ctx, owner.Handle, 5, inc)
+	x := rowIntervention(t, e, session, store.InterventionStandstill, row)
+	if x.Audience.EscalatedToHuman || x.OwnerTurn != nil {
+		t.Fatalf("an unread occurrence after an unrelated turn ended: %+v", x)
+	}
+	if x.Claim == nil || x.Claim.State != store.ClaimOffered || x.Claim.Seat != string(core.PaneSeat("claude-09")) {
+		t.Fatalf("the offer the occurrence opened with: %+v", x.Claim)
 	}
 }
 
@@ -445,5 +494,240 @@ func TestTheSlotRanksTheEndpointsFacts(t *testing.T) {
 	}
 	if x := rowIntervention(t, e, session, store.InterventionLeadQuestion, row); x.Delivery == nil || x.Delivery.Endpoint != "beta" {
 		t.Fatalf("the slot after alpha was held: %+v", x.Delivery)
+	}
+}
+
+// An owner_then_human occurrence no live owner can be offered to enters the
+// human queue in the commit that opens it: no seat may take up an occurrence
+// that has no offer standing, and a missing offer is refused no_offer.
+func TestAnOccurrenceNoLiveOwnerCanBeOfferedToOpensInTheHumanQueue(t *testing.T) {
+	e, session, hub := humanQueueWorld(t)
+	ctx := context.Background()
+	at := e.Now().UTC()
+	// The owner departs before the occurrence opens.
+	leave(t, e, "claude-09")
+	row := keepAttentionRow(t, e, hub, session, attentionStandsStill, "stands still", at, "still-1")
+	it := rowIntervention(t, e, session, store.InterventionStandstill, row)
+	if it.Claim != nil {
+		t.Fatalf("an occurrence no live owner can be offered to opened with an offer: %+v", it.Claim)
+	}
+	if !it.Audience.EscalatedToHuman || it.Handoff == nil || it.Handoff.Reason != reasonNoLiveOwner || it.Handoff.By != handoffAutoBy {
+		t.Fatalf("the occurrence no live owner can be offered to: %+v (handoff %+v)", it, it.Handoff)
+	}
+	if it.Delivery == nil || it.Delivery.Endpoint != "notes" || it.Delivery.State != store.SlotChosen {
+		t.Fatalf("the slot of the occurrence no live owner can be offered to: %+v", it.Delivery)
+	}
+	if _, err := e.ClaimIntervention(ctx, noEnv, InterventionClaimRequest{Hub: hub, Occurrence: it.ID}); codeOf(err) != fault.Conflict || reasonOf(err) != "intervention_escalated" {
+		t.Fatalf("a claim on an occurrence no live owner could be offered to: %v", err)
+	}
+}
+
+// A missing offer is not authority to activate: an open occurrence with no
+// claim record refuses every seat no_offer.
+func TestAMissingOfferIsNoAuthorityToClaim(t *testing.T) {
+	e, session, hub := humanQueueWorld(t)
+	ctx := context.Background()
+	at := e.Now().UTC()
+	row := keepAttentionRow(t, e, hub, session, attentionStandsStill, "stands still", at, "still-1")
+	id := rowIntervention(t, e, session, store.InterventionStandstill, row).ID
+	if _, err := e.Store.CommitEpicState(ctx, session, at, func(st *store.EpicState) error {
+		st.Intervention(id).Claim = nil
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ownerClaim(t, e, hub, id); codeOf(err) != fault.Conflict || reasonOf(err) != "no_offer" {
+		t.Fatalf("a claim on an occurrence with no offer standing: %v", err)
+	}
+}
+
+// A channel owner's offer names the Hub of the endpoint and the generation of
+// its binding: a channel seat of another Hub is not the one the offer names,
+// even at the same endpoint id.
+func TestAChannelOwnersOfferNamesItsHubAndGeneration(t *testing.T) {
+	e, key, hub, _ := channelSeatWorld(t)
+	ctx := context.Background()
+	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, HumanSurface: true, Notify: NotifyAll}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.TakeEpic(ctx, noEnv, TakeRequest{Hub: hub, Session: key.SessionID, Force: true, Asked: "let notes own it"}); err != nil {
+		t.Fatal(err)
+	}
+	at := e.Now().UTC()
+	row := keepAttentionRow(t, e, hub, key.SessionID, attentionStandsStill, "stands still", at, "still-1")
+	it := rowIntervention(t, e, key.SessionID, store.InterventionStandstill, row)
+	if it.Claim == nil || it.Claim.Seat != string(core.ChannelSeat("notes")) || it.Claim.Hub != hub || it.Claim.Generation == 0 {
+		t.Fatalf("the offer of a channel owner: %+v", it.Claim)
+	}
+	if err := claimOfferRefuses(it, core.ChannelSeat("notes"), it.Claim.Generation, t.TempDir()); codeOf(err) != fault.Conflict || reasonOf(err) != "claim_not_yours" {
+		t.Fatalf("the same endpoint id of another Hub claiming the offer: %v", err)
+	}
+	if err := claimOfferRefuses(it, core.ChannelSeat("notes"), it.Claim.Generation+1, hub); codeOf(err) != fault.Conflict || reasonOf(err) != "stale_generation" {
+		t.Fatalf("another binding generation claiming the offer: %v", err)
+	}
+	res, err := e.ClaimIntervention(ctx, noEnv, InterventionClaimRequest{Hub: hub, Occurrence: it.ID})
+	if err != nil || res.State != store.ClaimActive || res.Seat != core.ChannelSeat("notes") {
+		t.Fatalf("the channel owner taking its offer up: %+v %v", res, err)
+	}
+}
+
+// A slot chosen again is another choice: the sweep chooses the same endpoint
+// again when the lease ran out, and the begin of the choice before it sends
+// nothing (delivery_slot_moved) while the begin of the new choice is the one.
+func TestTheBeginOfASlotChosenAgainSendsNothing(t *testing.T) {
+	e, session, hub := humanQueueWorld(t)
+	ctx := context.Background()
+	at := e.Now().UTC()
+	row := keepAttentionRow(t, e, hub, session, attentionQuestion, "Which branch?", at, "question-1")
+	it0 := rowIntervention(t, e, session, store.InterventionLeadQuestion, row)
+	if it0.Delivery == nil || it0.Delivery.Selection == "" {
+		t.Fatalf("the slot chosen at open: %+v", it0.Delivery)
+	}
+	sel0 := it0.Delivery.Selection
+	// The lease runs out; the sweep chooses the same endpoint again.
+	e.Now = func() time.Time { return at.Add(deliverySlotTTL + time.Second) }
+	if err := e.escalateDueInterventions(ctx, core.NewHubKey(fakeServer, hub), e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	it1 := rowIntervention(t, e, session, store.InterventionLeadQuestion, row)
+	if it1.Delivery == nil || it1.Delivery.Endpoint != "notes" || it1.Delivery.Selection == sel0 {
+		t.Fatalf("the slot chosen again: %+v (was %q)", it1.Delivery, sel0)
+	}
+	if _, err := e.ReportDelivery(ctx, noEnv, DeliveryRequest{Hub: hub, Occurrence: it0.ID, State: store.SlotBegun, Selection: sel0}); codeOf(err) != fault.Conflict || reasonOf(err) != "delivery_slot_moved" {
+		t.Fatalf("the begin of the choice before it: %v", err)
+	}
+	res, err := e.ReportDelivery(ctx, noEnv, DeliveryRequest{Hub: hub, Occurrence: it0.ID, State: store.SlotBegun, Selection: it1.Delivery.Selection})
+	if err != nil || res.State != store.SlotBegun || res.Attempt != 1 {
+		t.Fatalf("the begin of the slot chosen again: %+v %v", res, err)
+	}
+}
+
+// The begin revalidates the facts the slot was chosen on: an endpoint that
+// reported itself held or unreachable, or whose notify scope no longer covers
+// the occurrence, takes no slot of it — the begin is refused and the sweep
+// chooses again.
+func TestTheBeginIsRefusedWhenTheEndpointIsNotToldOfTheOccurrence(t *testing.T) {
+	e, session, hub := humanQueueWorld(t)
+	ctx := context.Background()
+	at := e.Now().UTC()
+	row := keepAttentionRow(t, e, hub, session, attentionQuestion, "Which branch?", at, "question-1")
+	it := rowIntervention(t, e, session, store.InterventionLeadQuestion, row)
+	if it.Delivery == nil || it.Delivery.Endpoint != "notes" {
+		t.Fatalf("the slot at open: %+v", it.Delivery)
+	}
+	op, err := e.ResolveOperator(noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := "screen_locked"
+	if _, err := e.ReportEndpoint(ctx, op, EndpointReport{ID: "notes", Hub: hub, HoldReason: &held}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ReportDelivery(ctx, noEnv, DeliveryRequest{Hub: hub, Occurrence: it.ID, State: store.SlotBegun, Selection: it.Delivery.Selection}); codeOf(err) != fault.Conflict || reasonOf(err) != "delivery_not_eligible" {
+		t.Fatalf("the begin of a held endpoint: %v", err)
+	}
+	none := ""
+	if _, err := e.ReportEndpoint(ctx, op, EndpointReport{ID: "notes", Hub: hub, HoldReason: &none, Reachable: "false"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ReportDelivery(ctx, noEnv, DeliveryRequest{Hub: hub, Occurrence: it.ID, State: store.SlotBegun, Selection: it.Delivery.Selection}); codeOf(err) != fault.Conflict || reasonOf(err) != "delivery_not_eligible" {
+		t.Fatalf("the begin of an unreachable endpoint: %v", err)
+	}
+	if _, err := e.ReportEndpoint(ctx, op, EndpointReport{ID: "notes", Hub: hub, Reachable: "true"}); err != nil {
+		t.Fatal(err)
+	}
+	// The endpoint is told only what it owns, and this occurrence is not its.
+	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, HumanSurface: true, Notify: NotifyOwned}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ReportDelivery(ctx, noEnv, DeliveryRequest{Hub: hub, Occurrence: it.ID, State: store.SlotBegun, Selection: it.Delivery.Selection}); codeOf(err) != fault.Conflict || reasonOf(err) != "delivery_not_eligible" {
+		t.Fatalf("the begin of an endpoint whose scope no longer covers the occurrence: %v", err)
+	}
+}
+
+// The sweep keeps a slot only while the choice would still be made: an
+// endpoint moved to notify=owned, not the occurrence's owner, is no slot of
+// it, and the slot moves to the endpoint still told of the occurrence.
+func TestASlotIsKeptOnlyWhileItsEndpointIsStillToldOfTheOccurrence(t *testing.T) {
+	e, session, hub := humanQueueWorld(t)
+	ctx := context.Background()
+	at := e.Now().UTC()
+	for _, id := range []string{"alpha", "beta"} {
+		if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: id, Hub: hub, HumanSurface: true, Notify: NotifyAll}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: id, Hub: hub, PID: channelPID + len(id)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := keepAttentionRow(t, e, hub, session, attentionQuestion, "Which branch?", at, "question-1")
+	it := rowIntervention(t, e, session, store.InterventionLeadQuestion, row)
+	if it.Delivery == nil || it.Delivery.Endpoint != "alpha" {
+		t.Fatalf("the slot at open: %+v", it.Delivery)
+	}
+	// alpha is told only what it owns now, and this occurrence is not its.
+	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "alpha", Hub: hub, HumanSurface: true, Notify: NotifyOwned}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.escalateDueInterventions(ctx, core.NewHubKey(fakeServer, hub), at.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	x := rowIntervention(t, e, session, store.InterventionLeadQuestion, row)
+	if x.Delivery == nil || x.Delivery.Endpoint != "beta" || x.Delivery.State != store.SlotChosen {
+		t.Fatalf("the slot after its endpoint stopped being told of the occurrence: %+v", x.Delivery)
+	}
+}
+
+// A handoff rests on a coherent publication tuple: the hand-back it names,
+// its digest, and the grant revision that hand-back declared. An owner's
+// handoff naming a hand-back an amendment has since invalidated is refused
+// stale_hand_back, and the factual handoff an occurrence commits names the
+// evidence as it was when the occurrence opened, not the grant head then.
+func TestAHandoffRestsOnTheHandBacksOwnGrantRevision(t *testing.T) {
+	e, session, hub := humanQueueWorld(t)
+	ctx := context.Background()
+	at := e.Now().UTC()
+	if err := e.Store.PutHandBack(session, store.HandBack{By: "claude-09", At: at, Body: "done", Seq: 1, Digest: "d1", GrantRevision: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store.CommitEpicState(ctx, session, at, func(st *store.EpicState) error {
+		st.GrantRevision = 1
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := e.openIntervention(ctx, InterventionRequest{Session: session, Kind: store.InterventionHandBack, Occurrence: "1", HandBackSeq: 1, Summary: "done", At: at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := interventionOf(t, e, session, store.InterventionHandBack, "1")
+	if it.HandBackDigest != "d1" || it.GrantRevision != 1 {
+		t.Fatalf("the publication tuple the occurrence opened against: digest %q, revision %d", it.HandBackDigest, it.GrantRevision)
+	}
+	if it.Handoff == nil || it.Handoff.HandBackSeq != 1 || it.Handoff.HandBackDigest != "d1" || it.Handoff.GrantRevision != 1 {
+		t.Fatalf("the factual handoff at open: %+v", it.Handoff)
+	}
+	// An amendment advanced the grant head to revision 2: the hand-back
+	// declared under revision 1 is stale evidence.
+	if _, err := e.Store.CommitEpicState(ctx, session, at, func(st *store.EpicState) error {
+		st.GrantRevision = 2
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.EscalateIntervention(ctx, noEnv, InterventionEscalateRequest{Hub: hub, Occurrence: id, Summary: "x", HandBackSeq: 1, HandBackDigest: "d1", ChecksOK: true}); codeOf(err) != fault.Conflict || reasonOf(err) != "stale_hand_back" {
+		t.Fatalf("an owner's handoff resting on stale evidence: %v", err)
+	}
+	// The lead handed back again under revision 2: that evidence holds, and
+	// the handoff names the revision it declared.
+	if err := e.Store.PutHandBack(session, store.HandBack{By: "claude-09", At: at, Body: "done again", Seq: 2, Digest: "d2", GrantRevision: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.EscalateIntervention(ctx, noEnv, InterventionEscalateRequest{Hub: hub, Occurrence: id, Summary: "x", HandBackSeq: 2, HandBackDigest: "d2", ChecksOK: true}); err != nil {
+		t.Fatalf("an owner's handoff on the published hand-back: %v", err)
+	}
+	x := interventionOf(t, e, session, store.InterventionHandBack, "1")
+	if x.Handoff == nil || x.Handoff.HandBackSeq != 2 || x.Handoff.HandBackDigest != "d2" || x.Handoff.GrantRevision != 2 {
+		t.Fatalf("the handoff of the owner: %+v", x.Handoff)
 	}
 }

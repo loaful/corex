@@ -2,11 +2,14 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/loaful/corex/internal/core"
@@ -59,15 +62,18 @@ const (
 
 // openClaim is the claim an owner_then_human occurrence opens with: offered
 // to its owner under the occurrence's work epoch, ending at its ceiling. The
-// owner is pinned by its canonical seat and, for a channel seat, the
-// generation of the binding it holds then: another seat cannot take the offer
-// up, and the owner's seat at another binding is another lease. nil when no
-// owner can be pinned.
-func openClaim(at time.Time, aud store.InterventionAudience, owner core.Seat, gen int) *store.InterventionClaim {
+// owner is pinned by its canonical seat and, for a channel seat, the Hub of
+// the endpoint and the generation of the binding it holds then: another seat
+// cannot take the offer up, and the owner's seat at another binding is another
+// lease. nil when no owner can be pinned.
+func openClaim(at time.Time, aud store.InterventionAudience, owner core.Seat, gen int, hub string) *store.InterventionClaim {
 	if owner == "" {
 		return nil
 	}
-	c := &store.InterventionClaim{Seat: string(owner), Generation: gen, State: store.ClaimOffered, ExpiresAt: ptrTime(at.Add(claimLeaseTTL))}
+	if owner.Kind() != "channel" {
+		hub = ""
+	}
+	c := &store.InterventionClaim{Seat: string(owner), Generation: gen, Hub: hub, State: store.ClaimOffered, ExpiresAt: ptrTime(at.Add(claimLeaseTTL))}
 	if aud.EscalateAt != nil {
 		c.HardDeadline = ptrTime(*aud.EscalateAt)
 	}
@@ -128,24 +134,34 @@ func endpointOwns(ep store.Endpoint, it store.Intervention) bool {
 	return it.Claim != nil && it.Claim.Seat == seat || it.Audience.OwnerTarget == seat
 }
 
+// slotRank is the notify scope ep is told the occurrence it in: 0 for an
+// endpoint told everything of its Hub, 1 for one told what it owns while it
+// is the occurrence's owner seat, and -1 for one that is not told of it at
+// all. The same rank decides which slot is chosen and whether a slot chosen
+// before still stands: an endpoint whose scope no longer covers the
+// occurrence is no slot of it.
+func slotRank(ep store.Endpoint, it store.Intervention) int {
+	switch {
+	case ep.Notify == NotifyAll:
+		return 0
+	case ep.Notify == NotifyOwned && endpointOwns(ep, it):
+		return 1
+	}
+	return -1
+}
+
 // slotFor picks the one delivery slot of the occurrence it among the
 // endpoints eps, at at: an endpoint told everything of its Hub first, then one
 // told what it owns while it is the occurrence's owner seat; within that, the
 // user's preference (Priority), then the endpoint the human was last at
 // (LastHumanAt), then the endpoint's id. nil when no endpoint can be told.
+// Each choice is another selection: the token the slot carries is what the
+// begin CAS of that choice compares, so the begin of a choice chosen again
+// sends nothing.
 func slotFor(it store.Intervention, eps []store.Endpoint, at time.Time) *store.InterventionDelivery {
-	rank := func(ep store.Endpoint) int {
-		switch {
-		case ep.Notify == NotifyAll:
-			return 0
-		case ep.Notify == NotifyOwned && endpointOwns(ep, it):
-			return 1
-		}
-		return -1
-	}
 	best := -1
 	for i := range eps {
-		if rank(eps[i]) < 0 {
+		if slotRank(eps[i], it) < 0 {
 			continue
 		}
 		if best < 0 || slotBefore(eps[i], eps[best], it) {
@@ -156,7 +172,23 @@ func slotFor(it store.Intervention, eps []store.Endpoint, at time.Time) *store.I
 		return nil
 	}
 	ep := eps[best]
-	return &store.InterventionDelivery{Hub: EndpointHubDir(ep), Endpoint: ep.ID, Generation: ep.Generation, State: store.SlotChosen, ChosenAt: at, ExpiresAt: ptrTime(at.Add(deliverySlotTTL))}
+	return &store.InterventionDelivery{Hub: EndpointHubDir(ep), Endpoint: ep.ID, Generation: ep.Generation, Selection: newSelection(at),
+		State: store.SlotChosen, ChosenAt: at, ExpiresAt: ptrTime(at.Add(deliverySlotTTL))}
+}
+
+// selectionSeq orders the selections one process makes, so two choices of one
+// endpoint within one clock tick are still two choices.
+var selectionSeq atomic.Uint64
+
+// newSelection mints the token of one choice of a delivery slot: the random
+// part tells it from the choices another process made, the counter from the
+// ones this process made in the same tick.
+func newSelection(at time.Time) string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "sel-" + strconv.FormatInt(at.UnixNano(), 36) + "-" + strconv.FormatUint(selectionSeq.Add(1), 36)
+	}
+	return hex.EncodeToString(b)
 }
 
 // slotBefore reports whether the endpoint a is chosen before b for the
@@ -198,11 +230,13 @@ func slotLapsed(d store.InterventionDelivery, at time.Time) bool {
 }
 
 // slotEligible reports whether the slot d still names an endpoint that can be
-// told now: the same Hub, id, and generation, among the endpoints eps the
-// slot may pick.
-func slotEligible(d *store.InterventionDelivery, eps []store.Endpoint) bool {
+// told the occurrence it now: the same Hub, id, and generation among the
+// endpoints eps, and one whose notify scope covers this occurrence — the same
+// predicate slotFor picks by, so a slot is kept only while the choice would
+// still be made.
+func slotEligible(d *store.InterventionDelivery, it store.Intervention, eps []store.Endpoint) bool {
 	for _, ep := range eps {
-		if ep.ID == d.Endpoint && ep.Generation == d.Generation && sameHubDir(EndpointHubDir(ep), d.Hub) {
+		if ep.ID == d.Endpoint && ep.Generation == d.Generation && sameHubDir(EndpointHubDir(ep), d.Hub) && slotRank(ep, it) >= 0 {
 			return true
 		}
 	}
@@ -223,7 +257,7 @@ func reconcileDelivery(x *store.Intervention, at time.Time, eps []store.Endpoint
 	if d != nil && d.State != store.SlotChosen {
 		return false
 	}
-	if d != nil && !slotLapsed(*d, at) && slotEligible(d, eps) {
+	if d != nil && !slotLapsed(*d, at) && slotEligible(d, *x, eps) {
 		return false
 	}
 	s := slotFor(*x, eps, at)
@@ -242,11 +276,12 @@ func reconcileDelivery(x *store.Intervention, at time.Time, eps []store.Endpoint
 // handed off: what the occurrence says of itself, under the grant revision
 // and the hand-back it was opened against.
 func factualHandoff(x store.Intervention, st *store.EpicState, reason string) *store.InterventionHandoff {
-	h := &store.InterventionHandoff{By: handoffAutoBy, Reason: reason, Summary: x.Summary, Choices: slices.Clip(x.Choices), HandBackSeq: x.HandBackSeq}
+	h := &store.InterventionHandoff{By: handoffAutoBy, Reason: reason, Summary: x.Summary, Choices: slices.Clip(x.Choices),
+		HandBackSeq: x.HandBackSeq, HandBackDigest: x.HandBackDigest, GrantRevision: x.GrantRevision}
 	if h.Summary == "" {
 		h.Summary = x.Subject
 	}
-	if st != nil {
+	if h.GrantRevision == 0 && st != nil {
 		h.GrantRevision = st.GrantRevision
 	}
 	return h
@@ -366,9 +401,9 @@ func (e Env) ClaimIntervention(ctx context.Context, getenv func(string) string, 
 		return InterventionClaimResult{}, err
 	}
 	seat := op.Seat()
-	gen := 0
+	gen, epHub := 0, ""
 	if op.Endpoint != nil {
-		gen = op.Endpoint.Generation
+		gen, epHub = op.Endpoint.Generation, EndpointHubDir(*op.Endpoint)
 	}
 	res := InterventionClaimResult{Hub: dir, Session: session, Occurrence: it.ID, Seat: seat, State: claimState(it.Claim), WorkEpoch: it.WorkEpoch, DryRun: r.DryRun}
 	if it.Status != store.InterventionOpen {
@@ -377,7 +412,7 @@ func (e Env) ClaimIntervention(ctx context.Context, getenv func(string) string, 
 	if it.Audience.EscalatedToHuman || it.Audience.Tier == store.TierHumanOnly {
 		return res, refusal(fault.Conflict, "intervention_escalated", "%s is in the human queue: no owner's claim stands on it", it.ID)
 	}
-	if err := claimOfferRefuses(it, seat, gen); err != nil {
+	if err := claimOfferRefuses(it, seat, gen, epHub); err != nil {
 		return res, err
 	}
 	if r.DryRun {
@@ -415,16 +450,33 @@ func (e Env) ClaimIntervention(ctx context.Context, getenv func(string) string, 
 			}
 			return nil
 		}
-		if err := claimOfferRefuses(*x, seat, gen); err != nil {
+		if err := claimOfferRefuses(*x, seat, gen, epHub); err != nil {
 			return err
+		}
+		// The turn the owner takes the occurrence up in: the one its ledger
+		// says it is running now, if any. That very turn ending with the
+		// occurrence still open escalates it; the end of any other turn
+		// does not.
+		turn, hasTurn := store.InterventionTurn{}, false
+		if seat.Kind() == "pane" {
+			turn, hasTurn = e.ownerTurnOf(seat.PaneHandle())
 		}
 		cur := x.Claim
 		if cur != nil && cur.State == store.ClaimActive && cur.Seat != "" {
-			if cur.Seat == string(seat) && cur.Generation == gen && cur.WorkEpoch == x.WorkEpoch {
+			if cur.Seat == string(seat) && cur.WorkEpoch == x.WorkEpoch {
+				if cur.Generation != gen || seat.Kind() == "channel" && cur.Hub != "" && !sameHubDir(cur.Hub, epHub) {
+					return refusal(fault.Conflict, "stale_generation", "%s is claimed by %s at generation %d, and this binding is generation %d", x.ID, cur.Seat, cur.Generation, gen).
+						With("generation", cur.Generation)
+				}
 				// The same lease taking its claim up again: the lease is
-				// renewed when it ran out; nothing else changes.
+				// renewed when it ran out, and the turn it is taken up in is
+				// the one that ends it.
 				if claimLapsed(*cur, now) {
 					cur.ExpiresAt, cur.ClaimedAt = ptrTime(now.Add(claimLeaseTTL)), ptrTime(now)
+					changed = true
+				}
+				if hasTurn && !sameTurn(x.OwnerTurn, turn) {
+					x.OwnerTurn = &turn
 					changed = true
 				}
 				return nil
@@ -441,12 +493,21 @@ func (e Env) ClaimIntervention(ctx context.Context, getenv func(string) string, 
 			// holder before cannot use the epoch it held.
 			x.WorkEpoch++
 		}
-		c := &store.InterventionClaim{Seat: string(seat), Generation: gen, WorkEpoch: x.WorkEpoch, State: store.ClaimActive,
+		hub := ""
+		if seat.Kind() == "channel" {
+			hub = epHub
+		}
+		c := &store.InterventionClaim{Seat: string(seat), Generation: gen, Hub: hub, WorkEpoch: x.WorkEpoch, State: store.ClaimActive,
 			ClaimedAt: ptrTime(now), ExpiresAt: ptrTime(now.Add(claimLeaseTTL))}
 		if x.Audience.EscalateAt != nil {
 			c.HardDeadline = ptrTime(*x.Audience.EscalateAt)
 		}
 		x.Claim = c
+		if hasTurn {
+			x.OwnerTurn = &turn
+		} else {
+			x.OwnerTurn = nil
+		}
 		changed = true
 		st.Note(now, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_claimed", Updated: []string{x.ID}})
 		return nil
@@ -470,18 +531,26 @@ func (e Env) ClaimIntervention(ctx context.Context, getenv func(string) string, 
 	return res, nil
 }
 
-// claimOfferRefuses refuses a seat that is not the one the offer names: the
-// claim an occurrence opens with is pinned to its owner's seat, and a channel
-// seat's offer to the generation of the binding it was offered under.
-func claimOfferRefuses(it store.Intervention, seat core.Seat, gen int) error {
+// claimOfferRefuses refuses a claim that no offer stands for, and a seat that
+// is not the one the offer names: the claim an occurrence opens with is
+// pinned to its owner's seat and, for a channel seat, to the Hub of the
+// endpoint and the generation of the binding it was offered under. An
+// occurrence that opened with no offer standing (no live owner to offer it
+// to) has entered the human queue and is refused before this; a missing offer
+// is never authority to activate. A claim already active is judged by the
+// caller: renewed by its holder, refused or taken over by another.
+func claimOfferRefuses(it store.Intervention, seat core.Seat, gen int, hub string) error {
 	c := it.Claim
-	if c == nil || c.State != store.ClaimOffered || c.Seat == "" {
+	if c == nil || c.Seat == "" {
+		return refusal(fault.Conflict, "no_offer", "%s has no offer standing: a claim is taken up only on the offer the occurrence opened with", it.ID)
+	}
+	if c.State == store.ClaimActive {
 		return nil
 	}
-	if c.Seat != string(seat) {
+	if c.Seat != string(seat) || seat.Kind() == "channel" && c.Hub != "" && !sameHubDir(c.Hub, hub) {
 		return refusal(fault.Conflict, "claim_not_yours", "%s is offered to %s, not to %s", it.ID, c.Seat, seat).With("owner", c.Seat)
 	}
-	if c.Generation != gen && core.Seat(c.Seat).Kind() == "channel" {
+	if seat.Kind() == "channel" && c.Generation != gen {
 		return refusal(fault.Conflict, "stale_generation", "%s is offered to %s at generation %d, and this binding is generation %d", it.ID, c.Seat, c.Generation, gen).
 			With("generation", c.Generation)
 	}
@@ -682,7 +751,27 @@ func (e Env) EscalateIntervention(ctx context.Context, getenv func(string) strin
 		}
 		before := *x
 		h2 := *h
+		// The evidence the handoff rests on, judged again inside the commit:
+		// the hand-back named is the one the Epic published, and its declared
+		// grant revision is the grant head as the state holds it now — a
+		// hand-back a revision has since invalidated is stale evidence and is
+		// refused, and one that holds keeps its own revision in the handoff.
 		h2.GrantRevision = st.GrantRevision
+		if h2.HandBackSeq != 0 {
+			hb, has, err := e.Store.HandBack(session)
+			if err != nil {
+				return err
+			}
+			if !has || hb.Seq != h2.HandBackSeq || h2.HandBackDigest != "" && h2.HandBackDigest != hb.Digest {
+				return refusal(fault.Conflict, "hand_back_mismatch", "%s's handoff names hand-back %d, and the Epic's published hand-back is %s", it.ID, h2.HandBackSeq, handBackSeqName(hb, has)).
+					With("hand_back_seq", h2.HandBackSeq)
+			}
+			if hb.DeclaredRevision() != st.GrantRevision {
+				return refusal(fault.Conflict, "stale_hand_back", "%s's handoff rests on hand-back %d, verified against grant revision %d, and the Epic's grant head is %d: the evidence is stale", it.ID, hb.Seq, hb.DeclaredRevision(), st.GrantRevision).
+					With("grant_revision", st.GrantRevision)
+			}
+			h2.HandBackDigest, h2.GrantRevision = hb.Digest, hb.DeclaredRevision()
+		}
 		entered := escalateLocked(x, at, &h2, st, func(cur store.Intervention) *store.InterventionDelivery { return slotFor(cur, eps, at) })
 		changed = entered || !sameHandoff(before.Handoff, x.Handoff) || !sameDelivery(before.Delivery, x.Delivery)
 		if !changed {
@@ -723,16 +812,24 @@ type DeliveryRequest struct {
 	Hub        string
 	Occurrence string
 	// State is what the endpoint says of the attempt: begun (the begin CAS:
-	// the slot is still this endpoint's, the occurrence is still open, the
-	// slot has not run out, and the endpoint's binding is still the
-	// generation the slot was chosen under, before anything leaves),
-	// accepted (it went out; Ref is the endpoint's own reference), or
-	// uncertain (it may have gone out and the endpoint cannot say: the same
-	// attempt is reconciled, never sent again to a second endpoint, and an
-	// attempt reported uncertain may be confirmed accepted later).
-	State  string
-	Ref    string
-	DryRun bool
+	// the slot is still the choice the endpoint observed — the same
+	// Selection, endpoint, generation, and Hub — the occurrence is still
+	// open, the slot has not run out, the endpoint is still one the slot
+	// may pick (reachable, unheld, its notify scope covering the
+	// occurrence), and its binding is still the generation the slot was
+	// chosen under, before anything leaves), accepted (it went out; Ref is
+	// the endpoint's own reference), or uncertain (it may have gone out and
+	// the endpoint cannot say: the same attempt is reconciled, never sent
+	// again to a second endpoint, and an attempt reported uncertain may be
+	// confirmed accepted later).
+	State string
+	// Selection is the token of the slot the endpoint observed, which the
+	// begin compares: a slot chosen again since (its lease ran out, its
+	// endpoint could not be told, its facts changed) is another choice, and
+	// the begin of the one before it sends nothing.
+	Selection string
+	Ref       string
+	DryRun    bool
 }
 
 // DeliveryResult is what became of the attempt.
@@ -742,6 +839,7 @@ type DeliveryResult struct {
 	Occurrence string     `json:"intervention"`
 	Endpoint   string     `json:"endpoint,omitempty"`
 	Generation int        `json:"generation,omitempty"`
+	Selection  string     `json:"selection,omitempty"`
 	Attempt    int        `json:"attempt,omitempty"`
 	State      string     `json:"state"`
 	Ref        string     `json:"ref,omitempty"`
@@ -789,7 +887,7 @@ func (e Env) ReportDelivery(ctx context.Context, getenv func(string) string, r D
 	if d == nil {
 		return res, refusal(fault.Conflict, "no_delivery_slot", "%s has no delivery slot: it is not in the human queue, or no endpoint can be told of it", it.ID)
 	}
-	res.Endpoint, res.Generation, res.Attempt, res.State, res.Ref, res.BegunAt = d.Endpoint, d.Generation, d.Attempt, d.State, d.Ref, d.BegunAt
+	res.Endpoint, res.Generation, res.Selection, res.Attempt, res.State, res.Ref, res.BegunAt = d.Endpoint, d.Generation, d.Selection, d.Attempt, d.State, d.Ref, d.BegunAt
 	if op.Endpoint == nil {
 		return res, refusal(fault.Conflict, "delivery_not_yours", "the delivery slot of %s is %s's, and only an endpoint seat reports its slot", it.ID, d.Endpoint)
 	}
@@ -821,6 +919,10 @@ func (e Env) ReportDelivery(ctx context.Context, getenv func(string) string, r D
 		if cur.Endpoint != d.Endpoint || cur.Generation != d.Generation || !sameHubDir(cur.Hub, d.Hub) {
 			return refusal(fault.Conflict, "delivery_not_yours", "the delivery slot of %s is another endpoint's now", it.ID)
 		}
+		if r.State == store.SlotBegun && cur.Selection != r.Selection {
+			return refusal(fault.Conflict, "delivery_slot_moved", "the delivery slot of %s was chosen again since: the choice you observed is no longer the slot", it.ID).
+				With("selection", cur.Selection)
+		}
 		// The binding the slot was chosen under, read again inside the
 		// commit: an endpoint closed, revoked, or rebound since is refused.
 		ep, ok, err := e.Store.EndpointOf(cur.Hub, cur.Endpoint)
@@ -837,6 +939,13 @@ func (e Env) ReportDelivery(ctx context.Context, getenv func(string) string, r D
 			case store.SlotChosen:
 				if slotLapsed(*cur, now) {
 					return refusal(fault.Conflict, "delivery_slot_expired", "the delivery slot of %s ran out at %s: the Hub chooses it again", it.ID, cur.ExpiresAt.Format(time.RFC3339))
+				}
+				// The facts the slot was chosen on, read again inside the
+				// commit: an endpoint that reports itself held or
+				// unreachable, or whose notify scope no longer covers this
+				// occurrence, takes no slot of it — the Hub chooses again.
+				if !slotReachable(ep) || slotRank(ep, *x) < 0 {
+					return refusal(fault.Conflict, "delivery_not_eligible", "endpoint %s is not told of %s now (held, unreachable, or outside its notify scope): the Hub chooses the slot again", cur.Endpoint, it.ID)
 				}
 				cur.State, cur.BegunAt, cur.Attempt = store.SlotBegun, ptrTime(now), cur.Attempt+1
 				cur.ExpiresAt = nil
@@ -919,48 +1028,48 @@ func (e Env) ownerClaimFor(session, dir string, at time.Time, aud store.Interven
 		}
 		gen = ep.Generation
 	}
-	return openClaim(at, aud, seat, gen), string(seat), nil
+	return openClaim(at, aud, seat, gen, dir), string(seat), nil
 }
 
-// endpointGenOf is the generation of the binding in force of endpoint id, of
-// whichever Hub: ok is false when no endpoint of the id is open.
-func (e Env) endpointGenOf(id string) (int, bool) {
-	eps, err := e.Store.SeatEndpoints()
-	if err != nil {
-		return 0, false
-	}
-	for _, ep := range eps {
-		if ep.ID == id && ep.State == store.EndpointOpen {
-			return ep.Generation, true
-		}
-	}
-	return 0, false
+// incarnationKey is the incarnation of a turn record as the occurrence
+// records it: the pid and the process start time the ledger kept.
+func incarnationKey(inc store.Incarnation) string {
+	return fmt.Sprintf("%d:%d", inc.PID, inc.StartTime)
 }
 
-// turnSeqOf is the seq of the owner's turn ledger now: the turn running or
-// the last one ended; 0 for none.
-func (e Env) turnSeqOf(h core.Handle) uint64 {
-	rec, ok, err := e.Store.Turn(h)
-	if err != nil || !ok {
-		return 0
+// ownerTurnOf is the turn the owner handle is running now, as the occurrence
+// records the one that took it up: ok is false when no turn of handle is
+// running (a turn that ended is no turn to bind an occurrence to).
+func (e Env) ownerTurnOf(handle core.Handle) (store.InterventionTurn, bool) {
+	rec, ok, err := e.Store.Turn(handle)
+	if err != nil || !ok || rec.Seq == 0 || rec.Phase != core.TurnWorking {
+		return store.InterventionTurn{}, false
 	}
-	return rec.Seq
+	return store.InterventionTurn{Handle: handle, Seq: rec.Seq, Incarnation: incarnationKey(rec.Incarnation)}, true
 }
 
-// turnEndsOccurrence reports whether the end of the turn seq of the handle
-// handle escalates the occurrence x: an open owner_then_human occurrence whose
-// owner was rung during that turn (the turn began after the ring) and which is
-// still open when it ends.
-func turnEndsOccurrence(x store.Intervention, handle core.Handle, seq uint64) bool {
+// sameTurn reports whether x and t name one turn of one process.
+func sameTurn(x *store.InterventionTurn, t store.InterventionTurn) bool {
+	return x != nil && x.Handle == t.Handle && x.Seq == t.Seq && x.Incarnation == t.Incarnation
+}
+
+// turnEndsOccurrence reports whether the end of the turn (seq, inc) of the
+// handle handle escalates the occurrence x: an open owner_then_human
+// occurrence that very turn took up (the owner's claim was taken in it) and
+// that is still open when it ends. A turn that only ran beside the
+// occurrence — one the owner never took it up in, of another handle, of
+// another incarnation, or another seq — ends nothing.
+func turnEndsOccurrence(x store.Intervention, handle core.Handle, seq uint64, inc string) bool {
 	return x.Status == store.InterventionOpen && !x.Audience.EscalatedToHuman && x.Audience.Tier == store.TierOwnerThenHuman &&
-		x.OwnerTurn != nil && x.OwnerTurn.Handle == handle && seq > x.OwnerTurn.After
+		x.Claim != nil && x.Claim.State == store.ClaimActive &&
+		x.OwnerTurn != nil && x.OwnerTurn.Handle == handle && x.OwnerTurn.Seq == seq && x.OwnerTurn.Incarnation == inc
 }
 
-// turnEnded escalates the open owner_then_human occurrences whose owner's
-// turn ended with the occurrence still open: the turn that ended began after
-// the owner was rung (OwnerTurn.After < seq), so a turn that was already
-// running when the ring arrived — an unrelated piece of work — ends nothing.
-func (e Env) turnEnded(ctx context.Context, handle core.Handle, seq uint64) {
+// turnEnded escalates the open owner_then_human occurrences the turn that
+// just ended had taken up and left open: the owner claimed the occurrence in
+// that very turn (same handle, seq, and incarnation) and resolved nothing in
+// it.
+func (e Env) turnEnded(ctx context.Context, handle core.Handle, seq uint64, inc string) {
 	states, err := e.Store.EpicStates()
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "the Epics for the end of %s's turn: %v\n", handle, err)
@@ -971,7 +1080,7 @@ func (e Env) turnEnded(ctx context.Context, handle core.Handle, seq uint64) {
 		st := states[i]
 		due := false
 		for _, x := range st.Interventions {
-			if turnEndsOccurrence(x, handle, seq) {
+			if turnEndsOccurrence(x, handle, seq, inc) {
 				due = true
 				break
 			}
@@ -994,7 +1103,7 @@ func (e Env) turnEnded(ctx context.Context, handle core.Handle, seq uint64) {
 			escalated = escalated[:0]
 			for j := range st.Interventions {
 				it := &st.Interventions[j]
-				if !turnEndsOccurrence(*it, handle, seq) {
+				if !turnEndsOccurrence(*it, handle, seq, inc) {
 					continue
 				}
 				h := factualHandoff(*it, st, reasonTurnEnded)
