@@ -129,7 +129,7 @@ After (this tree, 11 configurations, 5 at a time with 3 workers each, Temurin 25
 
 ### Mutation parity
 
-Each guard was removed from a scratch copy of `EpicLifecycle.tla`. The 11 caught mutants were run in the one configuration that owns the axis on each side (the configuration named in the table), and the stale-epoch mutant was also run against all 11 configurations of this tree. The 8 that pass were run against the whole of both suites. 11 were caught by this tree, and each of those 11 was caught by the base suite too, by the same invariant or property name; the other 8 pass in both suites, so no guard that the base suite caught went uncaught here. No mutant was caught by the base suite alone.
+Each guard was removed from a scratch copy of `EpicLifecycle.tla`. The 11 caught mutants were run in one configuration per side, the one that owns the axis, and the stale-epoch mutant was also run against all 11 configurations of this tree. The 8 that pass were run against the whole of both suites. 11 were caught by this tree, and each of those 11 was caught by the base suite too, by the same invariant or property name; the other 8 pass in both suites, so no guard that the base suite caught went uncaught here. No mutant was caught by the base suite alone.
 
 | Guard removed | This suite (violated property) | Base suite |
 | --- | --- | --- |
@@ -144,7 +144,7 @@ Each guard was removed from a scratch copy of `EpicLifecycle.tla`. The 11 caught
 | `OpenStartNew`: `AdoptFresh(op) = {}` | `AtMostOneSessionPerOpenOp` | caught |
 | `BeginRework`: `~closingFence` | `ReworkFrozenAfterFence` | caught |
 | `ObserveLanded`: `remoteOutcome = "accepted"` | `NoReleaseWhileOutcomeUnknown` | caught |
-| `CloseStartNoOp`: `HandBackNotReworked(s)` | passes | passes |
+| `CloseStartNoOp`: the close-target conjunct `(s = PrimarySession /\ closingFence) \/ (HandBackNotReworked(s) /\ HandBackRevCurrent(s))` (removed whole) | passes | passes |
 | `ManualLinkSession`: `lcState[s] # "closed"` | passes | passes |
 | `ReviveAcquireAndCheck`: `lcState[s] # "closed"` | passes | passes |
 | `KeepAttention`: `lcState[PrimarySession] # "closed"` | passes | passes |
@@ -153,7 +153,7 @@ Each guard was removed from a scratch copy of `EpicLifecycle.tla`. The 11 caught
 | `CommitRework`: `~closingFence` | passes | passes |
 | `DispatchFence`: `~closingFence` | passes | passes |
 
-The second group is a gap the base suite already had: removing those 8 guards leaves both suites green, so neither suite can tell whether the guard is load-bearing. It does not mean the states those actions cover are unreachable — probes reach pre-states after `BeginRework`, after `CloseFence` into `CloseCrashMidOp`, and before `RemoteReject` — so the guards are unwitnessed at these bounds rather than redundant. They are recorded here, not claimed as covered.
+The second group is a gap the base suite already had: removing those 8 guards leaves both suites green, so neither suite can tell whether the guard is load-bearing. It does not mean the states those actions cover are unreachable — probes reach pre-states after `BeginRework`, after `CloseFence` into `CloseCrashMidOp`, and after `RemoteReject` (the pre-state of `RemoteAccept`, with `remoteOutcome = "rejected"`) — so the guards are unwitnessed at these bounds rather than redundant. They are recorded here, not claimed as covered.
 
 ### The other four suites
 
