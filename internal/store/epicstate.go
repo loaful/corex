@@ -135,8 +135,12 @@ type InterventionClaim struct {
 	// under, and Hub the Hub directory that binding is of, for a channel
 	// seat: an endpoint id is of one Hub, and two Hubs may each have an
 	// endpoint of one id.
-	Generation   int        `json:"generation,omitempty"`
-	Hub          string     `json:"hub,omitempty"`
+	Generation int    `json:"generation,omitempty"`
+	Hub        string `json:"hub,omitempty"`
+	// Incarnation is the pane agent the claim was made to, for a pane seat:
+	// the process that ran its handle then. An agent of another incarnation
+	// is not the one the claim names.
+	Incarnation  string     `json:"incarnation,omitempty"`
 	WorkEpoch    int64      `json:"work_epoch,omitempty"`
 	State        string     `json:"state"`
 	ClaimedAt    *time.Time `json:"claimed_at,omitempty"`
@@ -156,15 +160,18 @@ type InterventionHandoff struct {
 	// (no_live_owner), a ring that failed (ring_failed), the owner's seat
 	// departing (owner_departed), or the owner's turn ending with the
 	// occurrence still open (turn_ended).
-	Reason         string   `json:"reason,omitempty"`
-	Summary        string   `json:"summary,omitempty"`
-	Choices        []string `json:"choices,omitempty"`
-	Blocked        []string `json:"blocked_items,omitempty"`
-	Checks         []string `json:"checks,omitempty"`
-	ChecksOK       bool     `json:"checks_ok,omitempty"`
-	GrantRevision  int      `json:"grant_revision,omitempty"`
-	HandBackSeq    int      `json:"hand_back_seq,omitempty"`
-	HandBackDigest string   `json:"hand_back_digest,omitempty"`
+	Reason   string   `json:"reason,omitempty"`
+	Summary  string   `json:"summary,omitempty"`
+	Choices  []string `json:"choices,omitempty"`
+	Blocked  []string `json:"blocked_items,omitempty"`
+	Checks   []string `json:"checks,omitempty"`
+	ChecksOK bool     `json:"checks_ok,omitempty"`
+	// GrantRevision, HandBackSeq, and HandBackDigest are the publication
+	// tuple the handoff rests on, as the occurrence recorded it when it
+	// opened: 0 and "" for evidence unknown.
+	GrantRevision  int    `json:"grant_revision,omitempty"`
+	HandBackSeq    int    `json:"hand_back_seq,omitempty"`
+	HandBackDigest string `json:"hand_back_digest,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
 }
@@ -212,13 +219,18 @@ type InterventionDelivery struct {
 }
 
 // InterventionAudience is who an open intervention asks: the tier, the owner
-// it is routed to first (OwnerTarget), the recorded reason of that route
+// it is routed to first (OwnerTarget, with OwnerHub, the Hub directory of a
+// channel owner's endpoint: an endpoint id is of one Hub, and the same id in
+// another Hub is another seat), the recorded reason of that route
 // (RouteReason, what an escalation is decided from — never a fresh guess),
 // when it escalates if it is still open (EscalateAt), and whether it has
-// escalated to the human queue (EscalatedToHuman).
+// escalated to the human queue (EscalatedToHuman). The owner it names stands
+// after an escalation clears the claim: the delivery slot ranks an endpoint
+// told what it owns by it.
 type InterventionAudience struct {
 	Tier             string     `json:"tier"`
 	OwnerTarget      string     `json:"owner_target,omitempty"`
+	OwnerHub         string     `json:"owner_hub,omitempty"`
 	RouteReason      string     `json:"route_reason,omitempty"`
 	EscalateAt       *time.Time `json:"escalate_at,omitempty"`
 	EscalatedToHuman bool       `json:"escalated_to_human,omitempty"`
@@ -282,8 +294,13 @@ type Intervention struct {
 	Sources     []InterventionSource `json:"sources,omitempty"`
 	AmendID     string               `json:"amend_id,omitempty"`
 	HandBackSeq int                  `json:"hand_back_seq,omitempty"`
-	// HandBackDigest and GrantRevision are the hand-back and the grant head
-	// the occurrence opened against: what a factual handoff names.
+	// HandBackDigest and GrantRevision are the publication tuple the
+	// occurrence is about, recorded as it opened: for an occurrence about a
+	// hand-back, the digest of the report and the grant revision it declared
+	// (1 for an undeclared one); for any other, the grant head it opened
+	// against and no digest. A tuple the record carried no digest for is
+	// unknown evidence: digest "" and revision 0, never a revision guessed
+	// from the grant head then. A factual handoff names this tuple.
 	HandBackDigest string   `json:"hand_back_digest,omitempty"`
 	GrantRevision  int      `json:"grant_revision,omitempty"`
 	Subject        string   `json:"subject,omitempty"`

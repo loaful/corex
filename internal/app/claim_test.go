@@ -559,10 +559,10 @@ func TestAChannelOwnersOfferNamesItsHubAndGeneration(t *testing.T) {
 	if it.Claim == nil || it.Claim.Seat != string(core.ChannelSeat("notes")) || it.Claim.Hub != hub || it.Claim.Generation == 0 {
 		t.Fatalf("the offer of a channel owner: %+v", it.Claim)
 	}
-	if err := claimOfferRefuses(it, core.ChannelSeat("notes"), it.Claim.Generation, t.TempDir()); codeOf(err) != fault.Conflict || reasonOf(err) != "claim_not_yours" {
+	if err := claimOfferRefuses(it, claimPin{Seat: core.ChannelSeat("notes"), Gen: it.Claim.Generation, Hub: t.TempDir()}); codeOf(err) != fault.Conflict || reasonOf(err) != "claim_not_yours" {
 		t.Fatalf("the same endpoint id of another Hub claiming the offer: %v", err)
 	}
-	if err := claimOfferRefuses(it, core.ChannelSeat("notes"), it.Claim.Generation+1, hub); codeOf(err) != fault.Conflict || reasonOf(err) != "stale_generation" {
+	if err := claimOfferRefuses(it, claimPin{Seat: core.ChannelSeat("notes"), Gen: it.Claim.Generation + 1, Hub: hub}); codeOf(err) != fault.Conflict || reasonOf(err) != "stale_generation" {
 		t.Fatalf("another binding generation claiming the offer: %v", err)
 	}
 	res, err := e.ClaimIntervention(ctx, noEnv, InterventionClaimRequest{Hub: hub, Occurrence: it.ID})
@@ -696,7 +696,8 @@ func TestAHandoffRestsOnTheHandBacksOwnGrantRevision(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	id, _, err := e.openIntervention(ctx, InterventionRequest{Session: session, Kind: store.InterventionHandBack, Occurrence: "1", HandBackSeq: 1, Summary: "done", At: at})
+	id, _, err := e.openIntervention(ctx, InterventionRequest{Session: session, Kind: store.InterventionHandBack, Occurrence: "1", HandBackSeq: 1,
+		HandBackDigest: "d1", HandBackRevision: 1, Summary: "done", At: at})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -729,5 +730,220 @@ func TestAHandoffRestsOnTheHandBacksOwnGrantRevision(t *testing.T) {
 	x := interventionOf(t, e, session, store.InterventionHandBack, "1")
 	if x.Handoff == nil || x.Handoff.HandBackSeq != 2 || x.Handoff.HandBackDigest != "d2" || x.Handoff.GrantRevision != 2 {
 		t.Fatalf("the handoff of the owner: %+v", x.Handoff)
+	}
+}
+
+// A claim is taken up at the binding the offer names, and that binding is
+// read again as the claim commits: a channel endpoint whose binding closed
+// after the caller resolved, or was bound again, is no seat to take the offer
+// up at — the offer is of the binding that held it, and another binding is
+// another lease.
+func TestAClaimIsNotTakenUpAtABindingThatEnded(t *testing.T) {
+	e, key, hub, _ := channelSeatWorld(t)
+	ctx := context.Background()
+	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, HumanSurface: true, Notify: NotifyAll}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.TakeEpic(ctx, noEnv, TakeRequest{Hub: hub, Session: key.SessionID, Force: true, Asked: "let notes own it"}); err != nil {
+		t.Fatal(err)
+	}
+	at := e.Now().UTC()
+	row := keepAttentionRow(t, e, hub, key.SessionID, attentionStandsStill, "stands still", at, "still-1")
+	it := rowIntervention(t, e, key.SessionID, store.InterventionStandstill, row)
+	if it.Claim == nil || it.Claim.Seat != string(core.ChannelSeat("notes")) || it.Claim.Hub != hub {
+		t.Fatalf("the offer of the channel owner: %+v", it.Claim)
+	}
+	// The claimant resolved at the binding that holds the offer; the binding
+	// closes before the claim commits.
+	op, err := e.ResolveOperator(noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := claimantPin(op)
+	if _, err := e.CloseEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.claimantStands(pin); codeOf(err) != fault.Conflict || reasonOf(err) != "stale_generation" {
+		t.Fatalf("a claim taken up at a binding that closed: %v", err)
+	}
+	// Bound again: the new binding is another generation, and the offer is of
+	// the binding before it.
+	if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, PID: channelPID}); err != nil {
+		t.Fatal(err)
+	}
+	op, err = e.ResolveOperator(noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next := claimantPin(op); next.Gen == pin.Gen {
+		t.Fatalf("the binding opened again is generation %d, the same as before", next.Gen)
+	}
+	if _, err := e.ClaimIntervention(ctx, noEnv, InterventionClaimRequest{Hub: hub, Occurrence: it.ID}); codeOf(err) != fault.Conflict || reasonOf(err) != "stale_generation" {
+		t.Fatalf("the binding opened again taking the offer up: %v", err)
+	}
+}
+
+// A pane offer names the agent that ran the handle when it opened: another
+// process of the handle is not the agent it was offered to, and the offer
+// does not bind to it, nor does a claim stand at an agent that has departed.
+func TestAPaneOfferNamesTheAgentsIncarnation(t *testing.T) {
+	e, session, hub := humanQueueWorld(t)
+	at := e.Now().UTC()
+	owner := recordOf(t, e, "claude-09")
+	inc := incarnationKey(owner.lease.Incarnation)
+	row := keepAttentionRow(t, e, hub, session, attentionStandsStill, "stands still", at, "still-1")
+	it := rowIntervention(t, e, session, store.InterventionStandstill, row)
+	if it.Claim == nil || it.Claim.Incarnation != inc {
+		t.Fatalf("the offer of the pane owner: %+v (the agent runs as %s)", it.Claim, inc)
+	}
+	// The owner departs, and another process adopts the handle.
+	leave(t, e, "claude-09")
+	if err := e.claimantStands(claimPin{Seat: core.PaneSeat("claude-09"), Inc: inc}); codeOf(err) != fault.Conflict || reasonOf(err) != "stale_incarnation" {
+		t.Fatalf("a claim taken up at an agent that departed: %v", err)
+	}
+	s := seedOf(recordOf(t, e, "claude-09"))
+	s.AgentPID = owner.lease.Incarnation.PID + 100
+	s.DepartedAt, s.DepartReason = nil, ""
+	s.AdoptedAt = at
+	put(t, e, s)
+	if next := recordOf(t, e, "claude-09"); incarnationKey(next.lease.Incarnation) == inc {
+		t.Fatalf("the handle is still run by %s", inc)
+	}
+	if _, err := ownerClaim(t, e, hub, it.ID); codeOf(err) != fault.Conflict || reasonOf(err) != "stale_incarnation" {
+		t.Fatalf("another process of the handle taking the offer up: %v", err)
+	}
+}
+
+// A hand-back's ref carries its publication tuple into the occurrence that
+// opens for it: the callback for a report the Epic's lifecycle still lists
+// records that report's digest and the grant revision it declared, not the
+// grant head of the moment nor the report stored now; a ref that carries no
+// digest leaves the evidence unknown.
+func TestAHandBackRefCarriesItsOwnPublicationTuple(t *testing.T) {
+	e, session, _ := humanQueueWorld(t)
+	ctx := context.Background()
+	at := e.Now().UTC()
+	if _, err := e.Store.CommitEpicState(ctx, session, at, func(st *store.EpicState) error {
+		st.GrantRevision = 2
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The stored hand-back is report 2; the callback runs for report 1's ref.
+	if err := e.Store.PutHandBack(session, store.HandBack{By: "claude-09", At: at, Body: "report two", Seq: 2, Digest: "d2", GrantRevision: 2}); err != nil {
+		t.Fatal(err)
+	}
+	ref := store.HandBackRef{Seq: 1, Digest: "d1", By: "claude-09", At: at.Add(-time.Minute), GrantRevision: 1}
+	e.noteHandBackIntervention(ctx, session, ref, nil, at)
+	it := interventionOf(t, e, session, store.InterventionHandBack, "1")
+	if it.HandBackSeq != 1 || it.HandBackDigest != "d1" || it.GrantRevision != 1 {
+		t.Fatalf("the tuple the occurrence of report 1 opened against: seq %d digest %q revision %d", it.HandBackSeq, it.HandBackDigest, it.GrantRevision)
+	}
+	if it.Handoff == nil || it.Handoff.HandBackSeq != 1 || it.Handoff.HandBackDigest != "d1" || it.Handoff.GrantRevision != 1 {
+		t.Fatalf("the factual handoff of report 1: %+v", it.Handoff)
+	}
+	// A ref that carries no digest names evidence unknown: the grant head is
+	// not taken for the revision the hand-back was verified against.
+	ref = store.HandBackRef{Seq: 3, By: "claude-09", At: at, GrantRevision: 2}
+	e.noteHandBackIntervention(ctx, session, ref, nil, at)
+	x := interventionOf(t, e, session, store.InterventionHandBack, "3")
+	if x.HandBackDigest != "" || x.GrantRevision != 0 {
+		t.Fatalf("the tuple of a ref that carries none: digest %q revision %d", x.HandBackDigest, x.GrantRevision)
+	}
+	if x.Handoff == nil || x.Handoff.GrantRevision != 0 || x.Handoff.HandBackDigest != "" {
+		t.Fatalf("the factual handoff of a ref that carries none: %+v", x.Handoff)
+	}
+}
+
+// The end of the turn that took an occurrence up is durable in the turn
+// ledger, so the sweep makes it good when the turn's own callback could not:
+// a claim whose turn the ledger no longer runs as working — idle, another
+// seq, another incarnation — is escalated by the sweep with a factual
+// handoff, while a turn still running escalates nothing.
+func TestATurnThatEndedInTheLedgerEscalatesInTheSweep(t *testing.T) {
+	e, session, hub := humanQueueWorld(t)
+	ctx := context.Background()
+	at := e.Now().UTC()
+	owner := recordOf(t, e, "claude-09")
+	inc := incarnationKey(owner.lease.Incarnation)
+	if err := e.Store.PutTurn(owner.Handle, store.TurnRecord{Seq: 4, Phase: core.TurnWorking, At: at, Incarnation: owner.lease.Incarnation}); err != nil {
+		t.Fatal(err)
+	}
+	row := keepAttentionRow(t, e, hub, session, attentionStandsStill, "stands still", at, "still-1")
+	id := rowIntervention(t, e, session, store.InterventionStandstill, row).ID
+	if _, err := ownerClaim(t, e, hub, id); err != nil {
+		t.Fatalf("the owner claims %s: %v", id, err)
+	}
+	key := core.NewHubKey(fakeServer, hub)
+	// The turn still runs: the sweep escalates nothing.
+	if err := e.escalateDueInterventions(ctx, key, at.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if x := rowIntervention(t, e, session, store.InterventionStandstill, row); x.Audience.EscalatedToHuman || x.Claim == nil || x.Claim.State != store.ClaimActive {
+		t.Fatalf("an occurrence whose turn still runs: %+v", x)
+	}
+	// The turn ends in the ledger and its own escalation commits nothing.
+	if err := e.Store.PutTurn(owner.Handle, store.TurnRecord{Seq: 4, Phase: core.TurnIdle, At: at.Add(2 * time.Second), Incarnation: owner.lease.Incarnation}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.escalateDueInterventions(ctx, key, at.Add(3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	x := rowIntervention(t, e, session, store.InterventionStandstill, row)
+	if !x.Audience.EscalatedToHuman || x.WorkEpoch != 1 || x.Claim != nil {
+		t.Fatalf("the occurrence after its owner's turn ended in the ledger: %+v", x)
+	}
+	if x.Handoff == nil || x.Handoff.Reason != reasonTurnEnded || x.Handoff.By != handoffAutoBy {
+		t.Fatalf("the handoff of the turn's end: %+v", x.Handoff)
+	}
+	if x.Delivery == nil || x.Delivery.Endpoint != "notes" || x.Delivery.State != store.SlotChosen {
+		t.Fatalf("the slot of the turn's end: %+v", x.Delivery)
+	}
+	if inc == "" {
+		t.Fatal("the owner runs as no incarnation")
+	}
+}
+
+// An endpoint told only what it owns is the occurrence's owner in the Hub of
+// its seat: the same endpoint id in another Hub is another seat, and the
+// owner an escalation cleared the claim of still stands for the slot chosen.
+func TestAnOwnedOnlyEndpointIsTheOwnersInItsOwnHub(t *testing.T) {
+	e, key, hub, _ := channelSeatWorld(t)
+	ctx := context.Background()
+	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, HumanSurface: true, Notify: NotifyOwned}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.TakeEpic(ctx, noEnv, TakeRequest{Hub: hub, Session: key.SessionID, Force: true, Asked: "let notes own it"}); err != nil {
+		t.Fatal(err)
+	}
+	// Another Hub of the Epic has an endpoint of the same id, told only what
+	// it owns too, and the user's preference: it is no owner of this
+	// occurrence, so it is told nothing of it.
+	other := physical(t, t.TempDir())
+	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: other, HumanSurface: true, Notify: NotifyOwned, Priority: 9}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: "notes", Hub: other, PID: channelPID + 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.PutLink(core.Link{Hub: core.NewHubKey(fakeServer, other), Epic: core.SessionKey{Server: fakeServer, SessionID: key.SessionID}}); err != nil {
+		t.Fatal(err)
+	}
+	at := e.Now().UTC()
+	row := keepAttentionRow(t, e, hub, key.SessionID, attentionStandsStill, "stands still", at, "still-1")
+	it := rowIntervention(t, e, key.SessionID, store.InterventionStandstill, row)
+	if it.Audience.OwnerTarget != string(core.ChannelSeat("notes")) || it.Audience.OwnerHub != hub {
+		t.Fatalf("the owner the occurrence opened with: target %q hub %q", it.Audience.OwnerTarget, it.Audience.OwnerHub)
+	}
+	esc, err := e.EscalateIntervention(ctx, noEnv, InterventionEscalateRequest{Hub: hub, Occurrence: it.ID, Summary: "needs the user"})
+	if err != nil || !esc.Escalated {
+		t.Fatalf("the escalation: %+v %v", esc, err)
+	}
+	x := rowIntervention(t, e, key.SessionID, store.InterventionStandstill, row)
+	if x.Delivery == nil || x.Delivery.Endpoint != "notes" || x.Delivery.Hub != hub {
+		t.Fatalf("the slot of the owner's own Hub: %+v", x.Delivery)
+	}
+	if x.Audience.OwnerTarget != string(core.ChannelSeat("notes")) || x.Audience.OwnerHub != hub {
+		t.Fatalf("the owner after the escalation cleared the claim: %+v", x.Audience)
 	}
 }

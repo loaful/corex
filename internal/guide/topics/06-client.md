@@ -25,7 +25,7 @@ In a `run-goal` run the contract says which calls are questions:
 
 An answer is mail. It settles what you asked within the grant and releases no
 reserved action, such as a merge or a release: that takes an amendment (topic
-`amend`); list the action under Blocked on me.
+`amend`); list it under Blocked on me.
 
 ## Answer the Hub (the lead)
 
@@ -44,12 +44,12 @@ sent to the lead as that choice.
 
 An answer claims its occurrence once: the first reply to claim a question or a
 flag answers it, and another answer to the same occurrence — of another
-`--op-id`, or from another channel such as a card besides the pane — sends
+`--op-id`, or from another channel such as a card beside the pane — sends
 nothing and returns what became of the answer that claimed it (`claim`:
 `sending`, `confirmed`, or `uncertain`). An answer given no `--op-id` is
 named by the occurrence it answers: running the same command again after a
-send that proved undelivered sends it again, and a delivery whose outcome is
-not known keeps its claim and is never posted to twice. A retry of the same
+send proved undelivered sends it again, and a delivery of unknown outcome
+keeps its claim and is never posted to twice. A retry of the same
 request (same `--op-id`, entry, body, fence) replays its receipt whatever the
 stop is now; the same `--op-id` with another request is `op_id_reused`. A
 reply from elsewhere fences itself to the occurrence it was asked about:
@@ -65,9 +65,9 @@ is only ended by an answer that expected it (`stopped_changed`). A reply
 refused `stopped_changed` keeps that refusal: the same `--op-id` and request
 are refused the same way whatever the stop is later — another answer needs a
 fresh `--op-id`. Its receipt keeps the source it answered (`source: {hub,
-store_id, seq}`) and the `intervention` id. `--dry-run` verifies the same
-fence and writes nothing: an inbox whose store has never been settled is
-`store_unsettled` there, never settled by a preview.
+store_id, seq}`) and the `intervention` id. `--dry-run` checks the same fence
+and writes nothing: an inbox never settled is `store_unsettled`
+there, never settled by a preview.
 
 ```bash
 corex epic stop <session_id>
@@ -93,7 +93,7 @@ intervention resolves it:
 
 - `corex hub reply <seq>` resolves the entry it names — the question it
   answers, the flag it disposes of — once delivered, for that occurrence
-  alone; every other one stays open.
+  alone; every other stays open.
 - `corex hub send` names no entry: it resolves nothing.
 - An amendment resolves when it is approved, dropped, or void; a newer
   hand-back supersedes the one before; closing the Epic resolves what was
@@ -110,9 +110,10 @@ turns again.
 
 An `owner_then_human` occurrence opens with a claim offered to its owner,
 pinned to the owner's seat and binding; that seat takes it up with `corex hub
-claim <occurrence>` (another seat: `claim_not_yours`; a live claim of another:
-`intervention_claimed`). With no live owner it enters the human queue at open;
-a `human_only` occurrence enters it at once.
+claim <occurrence>` (another seat: `claim_not_yours`; another binding:
+`stale_generation`, another process of the handle: `stale_incarnation`; a live
+claim of another: `intervention_claimed`). With no live owner it enters the
+human queue at open; a `human_only` occurrence enters it at once.
 
 ```bash
 corex hub claim <occurrence> --json
@@ -126,8 +127,8 @@ the ceiling (`hard_deadline`: 30 minutes from open, never extended) each
 escalate in one commit: the occurrence enters the human queue, `work_epoch`
 advances, the claim is cleared, a factual `handoff` is attached, and one slot
 is chosen from the endpoints that can be told. The slot is chosen, not sent:
-the endpoint's begin CAS before anything leaves names the slot's `selection`
-(from `epic state`), then `--state accepted --ref <id>` or `--state
+the endpoint's begin CAS names the slot's `selection` (from `epic state`)
+before anything leaves, then `--state accepted --ref <id>` or `--state
 uncertain`.
 
 ## Epics a client program opened
@@ -135,9 +136,8 @@ uncertain`.
 An Epic with `opened_by` (`epic list`, `epic show`) belongs to the program that
 opened it, such as `acp` (an editor running `corex acp`). Its user talks to it
 there: its questions and hand-backs are kept in the Hub inbox and ring nobody.
-Its lead works in the directory the program named, not in a worktree of its
-own. Leave answering, stopping, and closing it to that program unless the user
-asks.
+Its lead works in the directory the program named, not a worktree. Leave
+answering, stopping, and closing it to that program unless the user asks.
 
 ## Read the projection (a program)
 
@@ -146,16 +146,16 @@ corex epic state --all --json            # the Epics of the Hub, with its cursor
 corex hub watch --since <cursor> --json  # the changes after that cursor
 ```
 
-`epic state` is one Epic's committed record — its lifecycle, stop, the lead's
-declared `progress`, its `interventions`, and the `origin_contract` of revision
-1 — and `--all` reads every Epic of the Hub. `cursor` is the journal cursor read
+`epic state` is one Epic's record — its lifecycle, stop, the lead's
+`progress`, its `interventions`, and the `origin_contract` of revision 1 — and
+`--all` reads every Epic of the Hub. `cursor` is the journal cursor read
 before the states, so the snapshot is never behind it: take the changes after
 it with `hub watch`. A cursor the journal no longer holds is `gap`, with no
 changes: take `epic state --all` again and start from its cursor. Every
 change is an edge, seen once, in cursor order: take what it opened, resolved,
 escalated or updated whatever the revision. Its `rev` only says whether your
-copy of that Epic is already as new: not newer than your `state_seq`, no
-re-read; newer, or none held, re-read `epic state <session>`. A change may
+copy of that Epic is as new: not newer than your `state_seq`, no re-read;
+newer, or none held, re-read `epic state <session>`. A change may
 name an Epic the Hub no longer holds: the scoped read refuses it, drop it.
 Each intervention has a stable `id` (`kind:occurrence`), `opened_at`,
 `status`, and when resolved `resolved_at` with `resolved_reason`; only corex

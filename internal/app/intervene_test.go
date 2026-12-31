@@ -443,7 +443,7 @@ func TestARouteWithNoOwnerEscalatesAnOwnerThenHumanInterventionOnce(t *testing.T
 	// change is on the journal.
 	e.noteInterventionRoute(ctx, row, ringOutcome{Status: ringDelivered, To: "claude-09", Route: routeOwnerHeard})
 	it := rowIntervention(t, e, session, store.InterventionLeadTurnError, row)
-	if it.Audience.OwnerTarget != "claude-09" || it.Audience.RouteReason != routeOwnerHeard || it.Audience.EscalatedToHuman {
+	if it.Audience.OwnerTarget != string(core.PaneSeat("claude-09")) || it.Audience.RouteReason != routeOwnerHeard || it.Audience.EscalatedToHuman {
 		t.Fatalf("after the owner heard it: %+v", it.Audience)
 	}
 	if got := changes(); len(got) != 1 || got[0].Event != "intervention_routed" || !slices.Equal(got[0].Updated, []string{errID}) {
@@ -523,7 +523,7 @@ func TestAnOwnerThenHumanInterventionEscalatesWhenItsTimeIsUp(t *testing.T) {
 	}
 	publishEpicState = real
 	it = rowIntervention(t, e, session, store.InterventionStandstill, row)
-	if !it.Audience.EscalatedToHuman || !it.Audience.EscalateAt.Equal(at.Add(interventionEscalateAfter)) || it.Audience.OwnerTarget != "claude-09" {
+	if !it.Audience.EscalatedToHuman || !it.Audience.EscalateAt.Equal(at.Add(interventionEscalateAfter)) || it.Audience.OwnerTarget != string(core.PaneSeat("claude-09")) {
 		t.Fatalf("at its time: %+v", it.Audience)
 	}
 	// Nothing is due any more; the next sweep publishes what is pending.
