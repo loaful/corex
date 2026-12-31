@@ -210,9 +210,11 @@ The frozen-OSC starvation property
 (`[]((unread /\ oscMode = "frozen_working") => <>Resolved)`) runs in
 `DoorbellConfirmFrozenOSC.cfg`, which is the in-adapter configuration with
 `OSCModes = {"frozen_working"}` (the only mode the property talks about):
-187,646 distinct states, 12.4s. The full-product configurations keep the
-invariants and the other temporal properties; `NoPermanentSilentStarvation`
-(`[](unread => <>Resolved)`) is checked at the full product and implies the
-frozen-OSC property. TLC's liveness check for the frozen-OSC property over the
-full OSC-mode product costs 28s by itself. The suite (six configurations) runs
-in 40s, down from 50s.
+187,646 distinct states, 15.0s in the suite (12.4s in an earlier isolated
+run). The full-product configurations keep the invariants and the other
+temporal properties; `NoPermanentSilentStarvation` (`[](unread => <>Resolved)`)
+is checked at the full product and implies the frozen-OSC property pointwise
+(narrower antecedent, same consequent). TLC's liveness check for the frozen-OSC
+property over the full OSC-mode product costs 28s by itself, and 45-55s for
+`NoPermanentSilentStarvation` over the same 1.2M states. The suite (six
+configurations) runs in 40s, down from 50s.

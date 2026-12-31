@@ -85,22 +85,35 @@ distinct states) and `HubBellProject.cfg` (424,346) carried three temporal
 properties each and took 48s together.
 
 Those two configurations now list the invariants and the action property
-`NoAutoResendWhenAmbiguous` only, and the temporal properties (`HeardOrShown`,
-`OwnerHears`) run in four configurations that keep the retry epoch
-(`MaxEpoch = 2`) with one failure kind at a time:
+`NoAutoResendWhenAmbiguous` only. `HeardOrShown` and `OwnerHears` run in six
+configurations that keep the retry epoch (`MaxEpoch = 2`) where the interaction
+needs it, and cover the failure axes as follows:
 
-| Configuration | Distinct | Seconds |
-| --- | ---: | ---: |
-| `HubBell` (invariants + action property) | 521,728 | 5.8 |
-| `HubBellProject` (invariants + action property) | 424,346 | 5.4 |
-| `HubBellLivenessCrash` (crash, retry epoch) | 100,076 | 13.1 |
-| `HubBellProjectLivenessCrash` (crash, retry epoch) | 89,726 | 12.5 |
-| `HubBellLivenessNotice` (failed post and notice) | 9,132 | 2.6 |
-| `HubBellProjectLivenessNotice` (failed post and notice) | 5,596 | 2.1 |
-| `HubBellTwoEntries` | 373,304 | 8.5 |
+| Configuration | MaxEpoch | Crashes | Child fails | Notice fails | Distinct | Seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `HubBell` (invariants + action property) | 2 | 1 | 1 | 1 | 521,728 | 6.4 |
+| `HubBellProject` (invariants + action property) | 2 | 1 | 1 | 1 | 424,346 | 5.6 |
+| `HubBellLivenessCrash` (liveness: crash and failed post) | 2 | 1 | 1 | 0 | 260,936 | 29.0 |
+| `HubBellProjectLivenessCrash` | 2 | 1 | 1 | 0 | 212,260 | 25.7 |
+| `HubBellLivenessNoticeRetry` (liveness: failed post and notice) | 2 | 0 | 1 | 1 | 97,424 | 15.0 |
+| `HubBellProjectLivenessNoticeRetry` | 2 | 0 | 1 | 1 | 81,306 | 12.0 |
+| `HubBellLivenessNotice` (liveness: failed post and notice) | 1 | 0 | 1 | 1 | 9,132 | 2.8 |
+| `HubBellProjectLivenessNotice` | 1 | 0 | 1 | 1 | 5,596 | 2.4 |
+| `HubBellTwoEntries` | 1 | 1 | 0 | 0 | 373,304 | 10.5 |
 
-The full product of the failure axes is checked for the invariants and the
-action property; the temporal properties are checked with each failure kind
-and with the retry epoch. All four positive configurations and all seven
-negative controls stay in the suite; the controls still fail their named
-properties. Suite wall: 48s -> 13.6s on a 15-core M5 Pro.
+The two liveness properties are checked with the crash and the failed child
+post together at the retry epoch (the mixed case: an unresolved send to one
+agent, a clean negative on another, and a re-adoption at a newer epoch), and
+with the failed child post and the failed notice together, at the retry epoch
+and at `MaxEpoch = 1`. The one combination not checked for the temporal
+properties is the crash together with a failed notice at the retry epoch (the
+full product of the three failure axes); that product is checked for the
+invariants and the action property, and its liveness check costs 45s by
+itself.
+
+A seeded mutant that drops the `MayLand` guard on `Show(e)` for an agent with a
+clean send and a newer-epoch agent is caught by `HubBellLivenessCrash` and
+`HubBellProjectLivenessCrash`; the full-product configuration caught it before
+the split. All ten positive configurations and all seven negative controls stay
+in the suite; the controls still fail their named properties. Suite wall: 48s
+-> 29s on a 15-core M5 Pro (24.6s in the quietest run).
