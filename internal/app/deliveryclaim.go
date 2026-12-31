@@ -254,6 +254,13 @@ func (e Env) deliveryTarget(ctx context.Context, op Operator, session, hub strin
 		return lc, hb, head, refusal(fault.Conflict, "grant_chain_broken", "the grant chain of %s does not hold: the delivery is not claimed on it", session)
 	}
 	head = chain.Head()
+	// A valid chain record is not proof the contract on disk still matches
+	// the digest its revision notarized: the head's contract is checked now,
+	// and one that moved is the typed drift refusal.
+	if g := e.grantRead(chain); g.Contract != nil && !g.ContractSHA256OK {
+		return lc, hb, head, refusal(fault.Conflict, "contract_drift", "the contract of %s (%s) no longer matches the digest its revision r%d recorded: the hand-back was verified against a contract that changed since", session, *g.Contract, head.Revision).
+			With("contract", *g.Contract).With("grant_revision", head.Revision)
+	}
 	hb, hasHB, err := e.Store.HandBack(session)
 	if err != nil {
 		return lc, hb, head, err
@@ -299,9 +306,24 @@ func (e Env) DeliveryClaim(ctx context.Context, getenv func(string) string, r De
 	if err != nil {
 		return res, err
 	}
+	// The pin the caller verified DONE WHEN against is required: a claim on
+	// the hand-back as it happens to stand is no claim on a verified one.
+	if r.ExpectedSeq <= 0 || r.ExpectedDigest == "" {
+		return res, refusal(fault.InvalidInput, "hand_back_pin_required", "a delivery claim names the hand-back it lands: --expected-seq and --expected-digest (hand_back.seq and hand_back.digest from epic show)").
+			With("hand_back_seq", hb.Seq).With("hand_back_digest", hb.Digest)
+	}
 	if err := e.refuseStaleHandBack(r.Session, HandBackPin{Seq: r.ExpectedSeq, Digest: r.ExpectedDigest}); err != nil {
 		return res, err
 	}
+	// A channel seat's binding is read again under the lock of its Hub's
+	// seats, held across the commit: the endpoint's own transitions (a
+	// close, a revoke, a binding opened again) cannot fall between the read
+	// that judges the claim and the state record that keeps it.
+	pin, unlockSeats, err := e.deliverySeatLock(ctx, op)
+	if err != nil {
+		return res, err
+	}
+	defer unlockSeats()
 	st0, _, err := e.Store.EpicStateOf(r.Session)
 	if err != nil {
 		return res, err
@@ -327,8 +349,20 @@ func (e Env) DeliveryClaim(ctx context.Context, getenv func(string) string, r De
 			return refusal(fault.Conflict, "stale_work_epoch", "%s is at work epoch %d, and the claim was taken at %d: an escalation since has the occurrence", r.Session, got, epoch).
 				With("work_epoch", got).With("claimed_epoch", epoch)
 		}
-		if d := st.Delivery; d != nil && d.Held() && !deliveryClaimStands(*d, key, hb, owner, lc.OwnerRev) {
-			d.ClaimState = store.DeliveryVoided
+		// The claimant's binding stands as it was resolved: a channel seat's
+		// endpoint is open at the generation it was bound at, a pane seat's
+		// handle is still run by that incarnation.
+		if err := e.claimantStands(pin); err != nil {
+			return err
+		}
+		if d := st.Delivery; d != nil && d.Held() {
+			stands, err := e.deliveryClaimantStands(*d)
+			if err != nil {
+				return err
+			}
+			if !stands || !deliveryClaimStands(*d, key, hb, owner, lc.OwnerRev) {
+				d.ClaimState = store.DeliveryVoided
+			}
 		}
 		reconcilePublication(st)
 		d := st.Delivery
@@ -341,7 +375,10 @@ func (e Env) DeliveryClaim(ctx context.Context, getenv func(string) string, r De
 				With("attempt", d.Attempt).With("remote_outcome", d.RemoteOutcome).With("op_id", d.OpID)
 		}
 		if d != nil && d.Held() {
-			if d.OpID != "" && d.OpID == r.OpID && d.Claim.Epoch == epoch {
+			// A replay is the same claimant, at the same binding, with the
+			// same op id and delivery key: another authorized seat gets the
+			// in-flight response, never the first seat's claim.
+			if d.OpID != "" && d.OpID == r.OpID && d.Claim.Epoch == epoch && deliveryClaimantIs(*d, op, pin) {
 				res.State, res.PublicationInFlight, res.Replayed = store.DeliveryHeld, d.PubInFlight, true
 				return nil
 			}
@@ -358,6 +395,7 @@ func (e Env) DeliveryClaim(ctx context.Context, getenv func(string) string, r De
 		}
 		at := now
 		next.ClaimState, next.Claim, next.Seat, next.Handle, next.OpID = store.DeliveryHeld, key, string(op.Seat()), op.By(), r.OpID
+		next.Generation, next.Hub, next.Incarnation = pin.Gen, pin.Hub, pin.Inc
 		next.OwnerRev, next.EpicSeat, next.ClaimedAt = lc.OwnerRev, string(owner), &at
 		next.Attempt, next.AttemptKey, next.RemoteOutcome = store.AttemptNone, key, ""
 		next.PubInFlight = true
@@ -393,6 +431,41 @@ func cloneEpicState(st store.EpicState) (store.EpicState, error) {
 		return st, err
 	}
 	return out, nil
+}
+
+// deliverySeatLock takes the seats lock of a channel seat's Hub (a pane seat
+// and the user's own shell hold no endpoint binding) and returns the seat's
+// binding pin and the unlock.
+func (e Env) deliverySeatLock(ctx context.Context, op Operator) (claimPin, func(), error) {
+	pin := claimantPin(op)
+	if pin.Seat.Kind() == "channel" && pin.Hub != "" {
+		unlock, err := e.Store.LockSeats(ctx, pin.Hub)
+		if err != nil {
+			return pin, func() {}, err
+		}
+		return pin, unlock, nil
+	}
+	return pin, func() {}, nil
+}
+
+// deliveryClaimantIs reports whether d was taken by this caller at this
+// binding: the same seat, handle, and binding pin.
+func deliveryClaimantIs(d store.DeliveryPublication, op Operator, pin claimPin) bool {
+	return d.Seat == string(op.Seat()) && string(d.Handle) == string(op.By()) &&
+		d.Generation == pin.Gen && d.Hub == pin.Hub && d.Incarnation == pin.Inc
+}
+
+// deliveryClaimantStands reports whether the binding a held claim was taken
+// at still stands: a channel seat's endpoint is open at that generation in
+// that Hub, a pane seat's handle is still run by that incarnation. A claim of
+// the user's own shell names no binding and stands.
+func (e Env) deliveryClaimantStands(d store.DeliveryPublication) (bool, error) {
+	s := core.Seat(d.Seat)
+	switch s.Kind() {
+	case "channel", "pane":
+		return e.bindingStands(claimPin{Seat: s, Gen: d.Generation, Hub: d.Hub, Inc: d.Incarnation})
+	}
+	return true, nil
 }
 
 // deliveryOp resolves the seat and checks its authority over the Epic, the
@@ -456,6 +529,11 @@ func (e Env) DeliveryBegin(ctx context.Context, getenv func(string) string, r De
 	if err != nil {
 		return res, err
 	}
+	pin, unlockSeats, err := e.deliverySeatLock(ctx, op)
+	if err != nil {
+		return res, err
+	}
+	defer unlockSeats()
 	st0, _, err := e.Store.EpicStateOf(r.Session)
 	if err != nil {
 		return res, err
@@ -464,6 +542,9 @@ func (e Env) DeliveryBegin(ctx context.Context, getenv func(string) string, r De
 	owner := epicOwnerSeat(lc)
 	now := e.Now().UTC()
 	apply := func(st *store.EpicState) error {
+		if err := e.claimantStands(pin); err != nil {
+			return err
+		}
 		d, ok := heldClaim(st, key, hb, owner, lc.OwnerRev)
 		if !ok {
 			return refusal(fault.Conflict, "no_delivery_claim", "%s has no delivery claim held for hand-back %d at grant r%d: the claim comes first (epic delivery-claim)", r.Session, key.Seq, key.Revision).
@@ -518,6 +599,11 @@ func (e Env) DeliveryDispatch(ctx context.Context, getenv func(string) string, r
 	if err != nil {
 		return res, err
 	}
+	pin, unlockSeats, err := e.deliverySeatLock(ctx, op)
+	if err != nil {
+		return res, err
+	}
+	defer unlockSeats()
 	st0, _, err := e.Store.EpicStateOf(r.Session)
 	if err != nil {
 		return res, err
@@ -531,6 +617,9 @@ func (e Env) DeliveryDispatch(ctx context.Context, getenv func(string) string, r
 	}
 	now := e.Now().UTC()
 	apply := func(st *store.EpicState) error {
+		if err := e.claimantStands(pin); err != nil {
+			return err
+		}
 		d, ok := heldClaim(st, key, hb, owner, lc.OwnerRev)
 		if !ok {
 			return refusal(fault.Conflict, "no_delivery_claim", "%s has no delivery claim held for hand-back %d at grant r%d: the fence is written for a held claim alone", r.Session, key.Seq, key.Revision).

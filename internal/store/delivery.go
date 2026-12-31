@@ -93,14 +93,22 @@ type DeliveryPublication struct {
 	// OpID the request that took it; OwnerRev and EpicSeat are the ownership
 	// the claim was taken under (a takeover moves OwnerRev, and the claim
 	// names no owner any more even when the same seat comes back).
-	Seat       string      `json:"seat,omitempty"`
-	Handle     core.Handle `json:"handle,omitempty"`
-	OpID       string      `json:"op_id,omitempty"`
-	OwnerRev   int64       `json:"owner_rev,omitempty"`
-	EpicSeat   string      `json:"epic_seat,omitempty"`
-	ClaimedAt  *time.Time  `json:"claimed_at,omitempty"`
-	Attempt    string      `json:"attempt,omitempty"`
-	AttemptKey DeliveryKey `json:"attempt_key,omitempty"`
+	Seat   string      `json:"seat,omitempty"`
+	Handle core.Handle `json:"handle,omitempty"`
+	OpID   string      `json:"op_id,omitempty"`
+	// Generation, Hub, and Incarnation pin the binding the claimant held the
+	// claim at: a channel seat's endpoint binding (its generation in the Hub
+	// of the endpoint), a pane seat's agent incarnation. A replay is the same
+	// claimant at the same binding, and a claim whose binding no longer
+	// stands is void.
+	Generation  int         `json:"generation,omitempty"`
+	Hub         string      `json:"hub,omitempty"`
+	Incarnation string      `json:"incarnation,omitempty"`
+	OwnerRev    int64       `json:"owner_rev,omitempty"`
+	EpicSeat    string      `json:"epic_seat,omitempty"`
+	ClaimedAt   *time.Time  `json:"claimed_at,omitempty"`
+	Attempt     string      `json:"attempt,omitempty"`
+	AttemptKey  DeliveryKey `json:"attempt_key,omitempty"`
 	// RemoteOutcome is the remote's authoritative outcome of the dispatched
 	// attempt: pending while the call is out, accepted or rejected once the
 	// remote answered.

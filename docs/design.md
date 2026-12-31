@@ -3881,18 +3881,22 @@ accepted --ref <id>` or `--state uncertain` says what became of the delivery.
 Landing an Epic's verified hand-back onto `origin/main` is one Control-Plane
 seat's claim on it (`corex epic delivery-claim <session> --expected-seq <n>
 --expected-digest <sha> [--work-epoch <n>] [--op-id <id>]`; `app.DeliveryClaim`,
-`store.DeliveryClaim`), taken under `epic-lifecycle.lock` before anything
-leaves. The user's shell, a pane's personal agent of the Epic's Hub, and a
+`store.DeliveryPublication`), taken under `epic-lifecycle.lock` before
+anything leaves. The user's shell, a pane's personal agent of the Epic's Hub, and a
 registered endpoint seat of it may claim; no other Operator may.
 
 Under the lock the claim reads the Epic's lifecycle first: no lifecycle is
 `no_epic`, a closed Epic `epic_closed`, one whose close began (`closing.json`)
 `epic_closing`, refused before the hand-back is judged at all. Then the
-hand-back the claim names must be the published one (`hand_back_mismatch`
-for another, `no_hand_back` for none), the grant chain must hold (`no_grant`,
-`grant_chain_broken`), and the hand-back must have been verified against the
-grant's head (`stale_hand_back`, naming `head_revision` and
-`hand_back_revision`). An automated seat names the work epoch it claims
+grant chain must hold (`no_grant`, `grant_chain_broken`), and the contract
+its head notarized must still match the digest recorded: a contract that
+moved on disk since is `contract_drift` (the check `grant_read.go` makes,
+not the chain's own). The pin is required: a claim that names neither the
+hand-back's seq nor its digest is `hand_back_pin_required` (both flags are
+required on the command). The hand-back the claim names must be the
+published one (`hand_back_mismatch` for another, `no_hand_back` for none),
+and it must have been verified against the grant's head (`stale_hand_back`,
+naming `head_revision` and `hand_back_revision`). An automated seat names the work epoch it claims
 under, the Epic's `work_epoch`: one monotonic token on the state record that
 every escalation of any of its occurrences advances in the commit that
 escalates it (the highest an occurrence reached, for a record an earlier
@@ -3926,11 +3930,22 @@ identity is never claimed or dispatched again in any epoch
 reservation once nothing is in flight. The external call and its network
 I/O are the publishing adapter's alone.
 
+A claim is taken at the claimant's binding: a channel seat's endpoint
+generation in its Hub (the seats lock is held across the commit, the way
+`ClaimIntervention` holds it), a pane seat's agent incarnation, revalidated
+inside the commit as it was resolved (`stale_generation`, `stale_incarnation`);
+a claim whose claimant's binding closed is void. The claim names the owner
+revision it was taken under, so an Epic that changes hands and comes back to
+the same seat is not the same ownership: the claim of before is void and is
+never replayed.
+
 While a claim stands the publication is in flight: a second claim is
 `publication_in_flight`, naming the claim's `owner` and `op_id`, and the same
-request under the same `--op-id` replays. An amendment, a new hand-back, or a
-takeover of the Epic leaves it naming nothing, and the delivery is claimed
-again on what stands. `formal/epic-lifecycle` (`EpicLifecycleDelivery.cfg`,
+request under the same `--op-id` replays — the claimant's own, at the same
+seat, handle, and binding: another authorized seat submitting that `--op-id`
+gets `publication_in_flight`. An amendment, a new hand-back, or a takeover of
+the Epic leaves it naming nothing, and the delivery is claimed again on what
+stands. `formal/epic-lifecycle` (`EpicLifecycleDelivery.cfg`,
 and its rework variant) checks the claim, the attempt, and the reservation
 against the interleaved amend, hand-back, escalation, and close.
 

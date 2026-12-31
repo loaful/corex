@@ -124,3 +124,10 @@ commit of that event, and the delivery is claimed again on what stands. A
 delivery identity that already landed is never claimed again
 (`delivery_landed`), and no claim is admitted while a publication attempt is
 unresolved (`publication_unreconciled`).
+
+Both pin flags are required (`hand_back_pin_required`), and the contract the
+grant head notarized is checked on disk now: one that moved since is
+`contract_drift`. The claim is taken at the claimant's binding and void when
+that binding closes or the Epic changes hands — even back to the same seat;
+a replay is the claimant's own, and another seat's same `--op-id` is
+`publication_in_flight`.

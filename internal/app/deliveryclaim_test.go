@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -35,7 +37,13 @@ func epochPtr(n int64) *int64 { return &n }
 // deliveryOf is the Epic's delivery record as it stands.
 func deliveryOf(t *testing.T, e Env) *store.DeliveryPublication {
 	t.Helper()
-	st, ok, err := e.Store.EpicStateOf("session:epic")
+	return deliveryOfEpic(t, e, "session:epic")
+}
+
+// deliveryOfEpic is session's delivery record as it stands.
+func deliveryOfEpic(t *testing.T, e Env, session string) *store.DeliveryPublication {
+	t.Helper()
+	st, ok, err := e.Store.EpicStateOf(session)
 	if err != nil || !ok {
 		t.Fatalf("the Epic's state: %v %v", ok, err)
 	}
@@ -452,5 +460,182 @@ func TestALandedDeliveryIsNeverClaimedAgain(t *testing.T) {
 	sweepEpic(t, e, at.Add(2*time.Minute))
 	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(1), OpID: "op-3"}); codeOf(err) != fault.Conflict || reasonOf(err) != "delivery_landed" {
 		t.Fatalf("a claim on the landed identity at a later epoch: %v", err)
+	}
+}
+
+// A delivery claim names the hand-back it lands: the pin is required, and an
+// Epic closed or closing is still refused before the pin is judged at all.
+func TestADeliveryClaimNeedsItsHandBackPin(t *testing.T) {
+	e, personal, hb := deliveryClaimWorld(t)
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{WorkEpoch: epochPtr(0), OpID: "op-1"}); codeOf(err) != fault.InvalidInput || reasonOf(err) != "hand_back_pin_required" {
+		t.Fatalf("a claim with no pin: %v", err)
+	}
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-2"}); codeOf(err) != fault.InvalidInput || reasonOf(err) != "hand_back_pin_required" {
+		t.Fatalf("a claim with no seq: %v", err)
+	}
+	if err := e.Store.MarkClosing("session:epic", store.Closing{At: e.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{WorkEpoch: epochPtr(0), OpID: "op-3"}); codeOf(err) != fault.Conflict || reasonOf(err) != "epic_closing" {
+		t.Fatalf("a claim with no pin of a closing Epic: %v", err)
+	}
+}
+
+// contractDeliveryWorld is deliveryClaimWorld with a contract on the grant:
+// the grant's contract at goal, its digest as notarized.
+func contractDeliveryWorld(t *testing.T) (e Env, personal func(string) string, lead Location, path, text string) {
+	t.Helper()
+	e, _, _ = closeWorld(t)
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: fakePID + 9001}}, nil }
+	hub := physical(t, t.TempDir())
+	key := core.NewHubKey(fakeServer, hub)
+	putHub(t, e, "session:me", key)
+	if err := e.Store.PutLink(core.Link{Hub: key, Personal: core.SessionKey{Server: fakeServer, SessionID: "session:me"}, PreferredPersonal: "claude-01",
+		Epic: core.SessionKey{Server: fakeServer, SessionID: "session:epic"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: "session:epic", Server: fakeServer, Hub: key, State: store.EpicOpened}); err != nil {
+		t.Fatal(err)
+	}
+	path = filepath.Join(t.TempDir(), "goal.md")
+	text = "GOAL: deliver\nDONE WHEN:\n- `true`\n"
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store.PutGrant(store.Grant{Asked: "go", RelayedBy: "claude-01", RelayedAt: e.Now(), SessionID: "session:epic",
+		Contract: path, ContractSHA256: store.ContractDigest([]byte(text))}); err != nil {
+		t.Fatal(err)
+	}
+	return e, paneEnv("block:me"), Location{Block: "block:o"}, path, text
+}
+
+// The grant chain holding is not proof the contract on disk still matches the
+// digest its revision notarized: a contract that moved since is the typed
+// drift refusal.
+func TestADeliveryClaimIsRefusedOnAContractThatMoved(t *testing.T) {
+	e, personal, lead, path, text := contractDeliveryWorld(t)
+	hb, _, err := recordPinned(e, lead, HandBackRequest{Body: "## Review queue\n- S1 merged\n"})
+	if err != nil || hb.Seq != 1 {
+		t.Fatalf("the hand-back: %+v %v", hb, err)
+	}
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"}); err != nil {
+		t.Fatalf("the claim on the contract as notarized: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(text+"- more\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A new claim, not the standing one: the standing claim is voided by the
+	// new hand-back, and the claim on it is refused on the moved contract.
+	next, _, err := recordPinned(e, lead, HandBackRequest{Body: "## Review queue\n- S2 merged\n"})
+	if err != nil || next.Seq != 2 {
+		t.Fatalf("the new hand-back: %+v %v", next, err)
+	}
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: next.Seq, ExpectedDigest: next.Digest, WorkEpoch: epochPtr(0), OpID: "op-2"}); codeOf(err) != fault.Conflict || reasonOf(err) != "contract_drift" {
+		t.Fatalf("a claim on a contract that moved: %v", err)
+	}
+}
+
+// An Epic that changes hands and comes back to the same seat is not the same
+// ownership: the claim the seat took before the transfer names the owner
+// revision it stood under, and is voided in the commit of the takeover.
+func TestADeliveryClaimIsVoidedWhenTheEpicChangesHandsAndComesBack(t *testing.T) {
+	e, key, hub, _ := channelSeatWorld(t)
+	ctx := context.Background()
+	handBackNow(t, e, "## Review queue\n- S1 merged\n")
+	hb, ok, err := e.Store.HandBack(key.SessionID)
+	if err != nil || !ok || hb.Seq != 1 {
+		t.Fatalf("the hand-back: %+v %v %v", hb, ok, err)
+	}
+	// The owner seat (claude-09, the pane) claims the delivery.
+	claim := func(op string) (DeliveryClaimResult, error) {
+		return asPane(e, "block:p").DeliveryClaim(ctx, paneEnv("block:p"), DeliveryClaimRequest{Session: key.SessionID, ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: op})
+	}
+	if res, err := claim("op-1"); err != nil || res.Seat != core.PaneSeat("claude-09") {
+		t.Fatalf("the owner seat's claim: %+v %v", res, err)
+	}
+	// The channel seat takes the Epic over: the claim is voided in the same
+	// commit as the transfer.
+	if _, err := e.TakeEpic(ctx, noEnv, TakeRequest{Hub: hub, Session: key.SessionID, Force: true, Asked: "let notes own it"}); err != nil {
+		t.Fatal(err)
+	}
+	if d := deliveryOfEpic(t, e, key.SessionID); d == nil || d.ClaimState != store.DeliveryVoided || d.PubInFlight {
+		t.Fatalf("the claim after the takeover: %+v", d)
+	}
+	// The pane takes it back: the same seat, and another ownership revision.
+	realAnc := e.Ancestors
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: fakePID + 9001}}, nil }
+	t.Cleanup(func() { e.Ancestors = realAnc })
+	if _, err := takeAs(t, e, "claude-09", TakeRequest{Session: key.SessionID, Force: true, Asked: "the pane again"}); err != nil {
+		t.Fatal(err)
+	}
+	lc, _, err := e.Store.EpicLifecycle(key.SessionID)
+	if err != nil || lc.OwnerRev != 2 {
+		t.Fatalf("the ownership revisions: %d %v", lc.OwnerRev, err)
+	}
+	if d := deliveryOfEpic(t, e, key.SessionID); d == nil || d.ClaimState != store.DeliveryVoided || d.OwnerRev == 2 {
+		t.Fatalf("the claim after the Epic came back to the same seat: %+v", d)
+	}
+	res, err := claim("op-1")
+	if err != nil || !res.Changed || res.Replayed {
+		t.Fatalf("the same op id after the takeover: %+v %v", res, err)
+	}
+	if d := deliveryOfEpic(t, e, key.SessionID); d == nil || d.OwnerRev != 2 || d.ClaimState != store.DeliveryHeld {
+		t.Fatalf("the claim at the new ownership revision: %+v", d)
+	}
+}
+
+// A channel seat's claim is taken at its endpoint's binding, and a claim
+// whose claimant's binding closed is void: the delivery is claimed again by
+// another seat.
+func TestAChannelSeatsClaimIsVoidWhenItsBindingClosed(t *testing.T) {
+	e, personal, hb := deliveryClaimWorld(t)
+	ctx := context.Background()
+	lc, _, err := e.Store.EpicLifecycle("session:epic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := lc.Hub.Dir()
+	real := startTimeOf
+	startTimeOf = func(pid int) (int64, error) { return int64(pid) * 10, nil }
+	t.Cleanup(func() { startTimeOf = real })
+	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub}); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := e.OpenEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, PID: channelPID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	realAnc := e.Ancestors
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: channelPID, Name: "notes"}}, nil }
+	res, err := e.DeliveryClaim(ctx, noEnv, DeliveryClaimRequest{Session: "session:epic", ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"})
+	if err != nil || res.Seat != core.ChannelSeat("notes") {
+		t.Fatalf("the channel seat's claim: %+v %v", res, err)
+	}
+	d := deliveryOf(t, e)
+	if d == nil || d.Seat != string(core.ChannelSeat("notes")) || d.Generation != opened.Endpoint.Generation || d.Hub != hub {
+		t.Fatalf("the binding the claim was taken at: %+v", d)
+	}
+	// The endpoint closes: the claim it held stands for nothing, and the
+	// pane's claim is taken.
+	if _, err := e.CloseEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub}); err != nil {
+		t.Fatal(err)
+	}
+	e.Ancestors = realAnc
+	res2, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-2"})
+	if err != nil || !res2.Changed || res2.Seat != core.PaneSeat("claude-01") {
+		t.Fatalf("the pane's claim after the endpoint closed: %+v %v", res2, err)
+	}
+}
+
+// A replay is the claimant's own: another authorized seat submitting the same
+// op id gets the in-flight response, never the first seat's claim.
+func TestAReplayIsTheClaimantsOwn(t *testing.T) {
+	e, personal, hb := deliveryClaimWorld(t)
+	ctx := context.Background()
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fromUser(e).DeliveryClaim(ctx, userEnv, DeliveryClaimRequest{Session: "session:epic", ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"}); codeOf(err) != fault.Conflict || reasonOf(err) != "publication_in_flight" {
+		t.Fatalf("another seat replaying the claimant's op id: %v", err)
 	}
 }
