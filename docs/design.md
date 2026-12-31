@@ -3044,7 +3044,10 @@ descends from a fenced process is refused `execution_fence` (a consult's own
 bootstrap keeps `consult_process`) by pid and start time, whatever its
 environment says (`env -i` included) and whatever records another state
 directory holds; the gate reads the fence before the records. A fence entry
-whose process has exited fences nothing.
+whose process has exited fences nothing. The registry is the command-level
+provenance of one user's own processes: its integrity rests on the directory
+being private to that user and on the launches writing it, not on an OS
+isolation boundary between processes of one user.
 
 **The seat order.** With no fence above it, the gate asks which seat the
 command speaks for, in this order:
