@@ -643,7 +643,7 @@ func (e Env) TakeTask(ctx context.Context, getenv func(string) string, r TaskTak
 	if !r.DryRun {
 		_ = e.Collect(ctx) // an asker whose pane is gone is no asker that lives
 	}
-	res, from, err := e.takeTaskLocked(ctx, me, scope.hubDir, r)
+	res, from, taker, err := e.takeTaskLocked(ctx, me, scope.hubDir, r)
 	if err != nil || from == nil || r.DryRun {
 		return res, err
 	}
@@ -656,14 +656,11 @@ func (e Env) TakeTask(ctx context.Context, getenv func(string) string, r TaskTak
 			if n := len(res.Request.Epics); n > 0 {
 				session = res.Request.Epics[0]
 			}
-			// The take's own identity: the taker record this take wrote, and
-			// no Epic's ownership revision.
-			at := e.Now().UTC()
-			if t, ok, terr := e.Store.TaskTaker(scope.hubDir, r.Seq); terr == nil && ok && !t.At.IsZero() {
-				at = t.At
-			}
+			// The take's own identity: the taker record this take wrote, as
+			// this call wrote it — no Epic's ownership revision, and no later
+			// take's record read again.
 			err = e.noteSeatEvent(ctx, hub, session, store.Change{Event: eventSeatTaken, ToSeat: from.Seat, FromSeat: me.seat, HubSeq: r.Seq,
-				NoteKey: taskTakenKey(r.Seq, from.Seat, me.seat, at)})
+				NoteKey: taskTakenKey(r.Seq, from.Seat, me.seat, taker.At)})
 		}
 		if err != nil {
 			fmt.Fprintf(Diagnostics, "tell %s that %s took hub:%d over: %v\n", from.name(), me.name(), r.Seq, err)
@@ -683,51 +680,52 @@ func (e Env) TakeTask(ctx context.Context, getenv func(string) string, r TaskTak
 }
 
 // takeTaskLocked is TakeTask's compare and set under LockEpicLifecycle, under
-// which every result is kept. from is the live agent it was taken from.
-func (e Env) takeTaskLocked(ctx context.Context, me seatActor, dir string, r TaskTakeRequest) (res TaskTake, from *epicOwner, err error) {
+// which every result is kept. from is the live agent it was taken from, and
+// taker the record this take wrote (the zero record when it wrote none).
+func (e Env) takeTaskLocked(ctx context.Context, me seatActor, dir string, r TaskTakeRequest) (res TaskTake, from *epicOwner, taker store.TaskTaker, err error) {
 	unlock, err := e.Store.LockEpicLifecycle(ctx)
 	if err != nil {
-		return res, nil, err
+		return res, nil, taker, err
 	}
 	defer unlock()
 	to := me.owning()
 	res = TaskTake{Hub: dir, Owner: me.handle, OwnerSeat: me.seat, Project: to.Project.Name, DryRun: r.DryRun}
 	k, err := e.projectTasks(dir)
 	if err != nil {
-		return res, nil, err
+		return res, nil, taker, err
 	}
 	t, ok := k.task(r.Seq)
 	switch {
 	case !ok:
-		return res, nil, refusal(fault.NotFound, reasonNoTask, "hub:%d is no message to a project of %s", r.Seq, dir).WithNext("corex project list --hub " + shellQuote(dir))
+		return res, nil, taker, refusal(fault.NotFound, reasonNoTask, "hub:%d is no message to a project of %s", r.Seq, dir).WithNext("corex project list --hub " + shellQuote(dir))
 	case t.Informs:
-		return res, nil, refusal(fault.FailedPrecondition, reasonNoTask, "hub:%d only informs the project %s: it asks for no answer, so its result is nobody's to take over", r.Seq, t.Project).
+		return res, nil, taker, refusal(fault.FailedPrecondition, reasonNoTask, "hub:%d only informs the project %s: it asks for no answer, so its result is nobody's to take over", r.Seq, t.Project).
 			WithNext(inboxNext(dir, r.Seq))
 	case t.Answer != 0:
-		return res, nil, refusal(fault.Conflict, reasonTaskAnswered, "hub:%d has its answer already: hub:%d", r.Seq, t.Answer).
+		return res, nil, taker, refusal(fault.Conflict, reasonTaskAnswered, "hub:%d has its answer already: hub:%d", r.Seq, t.Answer).
 			With("answer", t.Answer).WithNext(inboxNext(dir, t.Answer))
 	case !to.Project.IsZero() && to.Project.Name == t.Project:
-		return res, nil, refusal(fault.Conflict, "own_project", "hub:%d is a task of your own project %s: answer it, or open an Epic for it", r.Seq, t.Project).With("project", t.Project).WithNext(inboxNext(dir, r.Seq))
+		return res, nil, taker, refusal(fault.Conflict, "own_project", "hub:%d is a task of your own project %s: answer it, or open an Epic for it", r.Seq, t.Project).With("project", t.Project).WithNext(inboxNext(dir, r.Seq))
 	}
 	res.Request = t.view()
 	was, err := e.asker(t.HubInboxEntry)
 	if err != nil {
-		return res, nil, err
+		return res, nil, taker, err
 	}
 	res.LastOwner, res.LastSeat, res.LastProject = was.Handle, was.seat(), was.Project.Name
 	if was.is(to) {
-		return res, nil, nil
+		return res, nil, taker, nil
 	}
 	hears, live, err := e.hearer(t.HubKey, was, 0)
 	if err != nil {
-		return res, nil, err
+		return res, nil, taker, err
 	}
 	who := was.name()
 	if was.none() && t.By == core.UserHandle {
 		who, live = "the user", true
 	}
 	if live && !r.Force {
-		return res, nil, refusal(fault.Conflict, reasonAskerLive, "%s asked for hub:%d and is there to hear its result: when the user says that it should come to you, add --force and their words (--asked)", who, r.Seq).
+		return res, nil, taker, refusal(fault.Conflict, reasonAskerLive, "%s asked for hub:%d and is there to hear its result: when the user says that it should come to you, add --force and their words (--asked)", who, r.Seq).
 			With("owner", who).WithHint("write to it instead, or leave it: the result needs nobody else")
 	}
 	if live && (was.channel() || hears.Handle != "") {
@@ -736,7 +734,8 @@ func (e Env) takeTaskLocked(ctx context.Context, me seatActor, dir string, r Tas
 	}
 	res.Changed = true
 	if r.DryRun {
-		return res, from, nil
+		return res, from, taker, nil
 	}
-	return res, from, e.Store.PutTaskTaker(dir, store.TaskTaker{Seq: r.Seq, Project: to.Project.Name, Handle: to.Handle, Seat: to.Seat, By: me.handle, At: e.Now().UTC(), Asked: r.Asked})
+	taker = store.TaskTaker{Seq: r.Seq, Project: to.Project.Name, Handle: to.Handle, Seat: to.Seat, By: me.handle, At: e.Now().UTC(), Asked: r.Asked}
+	return res, from, taker, e.Store.PutTaskTaker(dir, taker)
 }
