@@ -117,6 +117,10 @@ type EpicLifecycle struct {
 	// OwnedAt is when the owner took the Epic over; zero for the one it was
 	// opened for.
 	OwnedAt time.Time `json:"owned_at,omitzero"`
+	// OwnerRev counts the changes of owner the Epic's record saw: each
+	// transfer of the Epic is a note of its own, and the recovery of one
+	// transfer's note is the same note.
+	OwnerRev int64 `json:"owner_rev,omitempty"`
 	// Taken is when the Epic was last taken up with `hub take` while it was of
 	// each project, by the project's name: changed hands or already the holder's.
 	// It stays the project of a task that names the Epic by its session id, so
@@ -151,6 +155,17 @@ type EpicLifecycle struct {
 	ClosedLinks []core.Link `json:"closed_links,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
+}
+
+// NoteOwner records seat and handle as the Epic's owner at now, and whether
+// the owner changed: an owner revision counts the transfers of the Epic.
+func (l *EpicLifecycle) NoteOwner(seat core.Seat, handle core.Handle, session string, now time.Time) bool {
+	changed := l.Seat != seat || l.PersonalHandle != handle
+	if changed {
+		l.OwnerRev++
+	}
+	l.Seat, l.PersonalHandle, l.PersonalSessionID, l.OwnedAt = seat, handle, session, now
+	return changed
 }
 
 // NoteTaken records that the Epic was taken up with `hub take` at now while it was

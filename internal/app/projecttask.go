@@ -656,7 +656,8 @@ func (e Env) TakeTask(ctx context.Context, getenv func(string) string, r TaskTak
 			if n := len(res.Request.Epics); n > 0 {
 				session = res.Request.Epics[0]
 			}
-			err = e.noteSeatEvent(ctx, hub, session, store.Change{Event: eventSeatTaken, ToSeat: from.Seat, FromSeat: me.seat, HubSeq: r.Seq})
+			err = e.noteSeatEvent(ctx, hub, session, store.Change{Event: eventSeatTaken, ToSeat: from.Seat, FromSeat: me.seat, HubSeq: r.Seq,
+				NoteKey: seatTakenKey(from.Seat, me.seat, r.Seq)})
 		}
 		if err != nil {
 			fmt.Fprintf(Diagnostics, "tell %s that %s took hub:%d over: %v\n", from.name(), me.name(), r.Seq, err)

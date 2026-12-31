@@ -243,7 +243,7 @@ func (e Env) TakeEpic(ctx context.Context, getenv func(string) string, r TakeReq
 			gone = &owner
 		}
 	}
-	res, from, err := e.takeLocked(ctx, op, me, hub, r, gone)
+	res, from, rev, err := e.takeLocked(ctx, op, me, hub, r, gone)
 	if err != nil {
 		return res, err
 	}
@@ -258,7 +258,7 @@ func (e Env) TakeEpic(ctx context.Context, getenv func(string) string, r TakeReq
 		if from.channel() {
 			// A channel owner has no mailbox and no pane: the Hub's journal
 			// tells it, as a seat event for the seat the Epic moved to.
-			err = e.noteSeatTaken(ctx, hub, r.Session, from.Seat, me.seat)
+			err = e.noteSeatTaken(ctx, hub, r.Session, from.Seat, me.seat, rev)
 		} else {
 			err = e.tellTaken(ctx, from.Handle, me, res, r.Asked)
 		}
@@ -276,47 +276,47 @@ func (e Env) TakeEpic(ctx context.Context, getenv func(string) string, r TakeReq
 // takeLocked is TakeEpic's compare and set under LockEpicLifecycle. gone is an
 // owner still on record that a collect would park, or nil. from is the live
 // agent a forced take moved the Epic from.
-func (e Env) takeLocked(ctx context.Context, op Operator, me seatActor, hub core.HubKey, r TakeRequest, gone *agent) (res TakeResult, from *epicOwner, err error) {
+func (e Env) takeLocked(ctx context.Context, op Operator, me seatActor, hub core.HubKey, r TakeRequest, gone *agent) (res TakeResult, from *epicOwner, rev int64, err error) {
 	unlock, err := e.Store.LockEpicLifecycle(ctx)
 	if err != nil {
-		return res, nil, err
+		return res, nil, 0, err
 	}
 	defer unlock()
 	to := me.owning()
 	res = TakeResult{SessionID: r.Session, Hub: hub.Dir(), Owner: me.handle, OwnerSeat: me.seat, Project: to.Project.Name, DryRun: r.DryRun}
 	if st, err := e.epicStateOf(r.Session); err != nil {
-		return res, nil, err
+		return res, nil, 0, err
 	} else if st != epicOpen {
-		return res, nil, refusal(fault.Conflict, "epic_closed", "the Epic %s is closed, or a close of it began, and nobody takes it over", r.Session)
+		return res, nil, 0, refusal(fault.Conflict, "epic_closed", "the Epic %s is closed, or a close of it began, and nobody takes it over", r.Session)
 	}
 	links, err := e.linksToEpic(r.Session)
 	if err != nil {
-		return res, nil, err
+		return res, nil, 0, err
 	}
 	if !slices.ContainsFunc(links, func(l core.Link) bool { return l.Hub == hub || l.Hub != "" && sameHubDir(l.Hub.Dir(), hub.Dir()) }) {
-		return res, nil, refused(fmt.Sprintf("%s taking over %s", me.name(), r.Session), core.Decision{Reason: core.ReasonNotLinked})
+		return res, nil, 0, refused(fmt.Sprintf("%s taking over %s", me.name(), r.Session), core.Decision{Reason: core.ReasonNotLinked})
 	}
 	if o, client, err := e.Store.EpicOrigin(r.Session); err != nil {
-		return res, nil, err
+		return res, nil, 0, err
 	} else if client {
-		return res, nil, refusal(fault.PermissionDenied, "client_epic", "%s opened the Epic %s, and its user hears its reports there", o.OpenedBy, r.Session)
+		return res, nil, 0, refusal(fault.PermissionDenied, "client_epic", "%s opened the Epic %s, and its user hears its reports there", o.OpenedBy, r.Session)
 	}
 	lc, _, err := e.Store.EpicLifecycle(r.Session)
 	if err != nil {
-		return res, nil, err
+		return res, nil, 0, err
 	}
 	res.Name = lc.Name
 	was, err := e.ownerOf(hub, r.Session)
 	if err != nil {
-		return res, nil, err
+		return res, nil, 0, err
 	}
 	res.LastOwner, res.LastSeat, res.LastProject = was.Handle, was.seat(), was.Project.Name
 	if err := e.refuseTake(op, was.Project, r); err != nil {
-		return res, nil, err
+		return res, nil, 0, err
 	}
 	owner, live, err := e.hearer(hub, was, 0)
 	if err != nil {
-		return res, nil, err
+		return res, nil, 0, err
 	}
 	live = live && (gone == nil || !sameBinding(owner, *gone))
 	switch {
@@ -327,16 +327,16 @@ func (e Env) takeLocked(ctx context.Context, op Operator, me seatActor, hub core
 		// while nobody holds it.
 		if !r.DryRun {
 			if err := e.noteTaken(ctx, hub, r.Session, me); err != nil {
-				return res, nil, err
+				return res, nil, 0, err
 			}
 		}
-		return res, nil, nil
+		return res, nil, 0, nil
 	case live && !r.Force && !was.channel() && owner.Handle == me.handle:
 		// The caller is the agent that hears it already: taking it over names
 		// it the Epic's owner rather than the project's.
 		live = false
 	case live && !r.Force:
-		return res, nil, refusal(fault.Conflict, reasonOwnerLive, "%s owns the Epic %s and is live: ask it, or, when the user says so, take it with --force", was.name(), r.Session).
+		return res, nil, 0, refusal(fault.Conflict, reasonOwnerLive, "%s owns the Epic %s and is live: ask it, or, when the user says so, take it with --force", was.name(), r.Session).
 			With("owner", was.name()).With("owner_seat", string(was.seat()))
 	case live:
 		res.TakenFrom, res.TakenSeat = owner.Handle, was.seat()
@@ -344,9 +344,10 @@ func (e Env) takeLocked(ctx context.Context, op Operator, me seatActor, hub core
 	}
 	res.Changed = true
 	if r.DryRun {
-		return res, from, nil
+		return res, from, 0, nil
 	}
-	return res, from, e.setOwner(ctx, hub, r.Session, to, me)
+	rev, err = e.setOwner(ctx, hub, r.Session, to, me)
+	return res, from, rev, err
 }
 
 // setOwner makes to the owner ownerOf names, as the personal agent me took the
@@ -354,31 +355,36 @@ func (e Env) takeLocked(ctx context.Context, op Operator, me seatActor, hub core
 // for the Epic there. The handle beside the project is me's: the agent that last
 // took the Epic over hears its reports while nobody holds the project and it has
 // no Coordinator to look after it. The caller holds LockEpicLifecycle.
-func (e Env) setOwner(ctx context.Context, hub core.HubKey, session string, to epicOwner, me seatActor) error {
+func (e Env) setOwner(ctx context.Context, hub core.HubKey, session string, to epicOwner, me seatActor) (rev int64, err error) {
 	now := e.Now().UTC()
 	lc, ok, err := e.Store.EpicLifecycle(session)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if ok && speaksFor(lc, hub) {
 		lc.NoteTaken(now, lc.Project, to.Project.Name)
-		lc.Project, lc.PersonalHandle, lc.PersonalSessionID, lc.Seat, lc.OwnedAt = to.Project.Name, me.handle, me.session, to.seat(), now
+		lc.Project = to.Project.Name
+		lc.NoteOwner(to.seat(), me.handle, me.session, now)
 		if err := e.Store.PutEpicLifecycle(lc); err != nil {
-			return err
+			return 0, err
 		}
-		return e.projectLifecycle(ctx, session, now)
+		return lc.OwnerRev, e.projectLifecycle(ctx, session, now)
 	}
 	links, err := e.linksToEpic(session)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	for _, l := range links {
 		if l.Hub == hub || l.Hub != "" && sameHubDir(l.Hub.Dir(), hub.Dir()) {
+			changed := l.Seat != to.seat() || l.PreferredPersonal != me.handle
 			l.Project, l.PreferredPersonal, l.Seat, l.OwnedAt = to.Project.Name, me.handle, to.seat(), now
-			return e.Store.UpdateLink(l)
+			if changed {
+				l.OwnerRev++
+			}
+			return l.OwnerRev, e.Store.UpdateLink(l)
 		}
 	}
-	return fmt.Errorf("%s has no link to %s", session, hub)
+	return 0, fmt.Errorf("%s has no link to %s", session, hub)
 }
 
 // noteTaken records that the Epic was taken up with `hub take` by the agent that
@@ -391,7 +397,8 @@ func (e Env) noteTaken(ctx context.Context, hub core.HubKey, session string, me 
 		return err
 	}
 	lc.NoteTaken(now, lc.Project)
-	lc.PersonalHandle, lc.PersonalSessionID, lc.Seat, lc.UpdatedAt = me.handle, me.session, me.seat, now
+	lc.NoteOwner(me.seat, me.handle, me.session, now)
+	lc.UpdatedAt = now
 	if err := e.Store.PutEpicLifecycle(lc); err != nil {
 		return err
 	}

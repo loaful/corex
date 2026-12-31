@@ -91,6 +91,10 @@ type Link struct {
 	// OwnedAt is when the owner took the Epic over; zero for the one that
 	// made the link.
 	OwnedAt time.Time `json:"owned_at,omitzero"`
+	// OwnerRev counts the changes of owner this link recorded: each transfer
+	// of the Epic is a note of its own, and the recovery of one transfer's
+	// note is the same note.
+	OwnerRev int64 `json:"owner_rev,omitempty"`
 	// Unknown is what a later corex wrote here (internal/store/unknown.go).
 	Unknown jsontext.Value `json:",embed"`
 }

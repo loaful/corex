@@ -2,7 +2,7 @@ package app
 
 import (
 	"context"
-	"slices"
+	"strconv"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/store"
@@ -149,15 +149,35 @@ const (
 )
 
 // noteSeatTaken records in the Hub's journal that session, an Epic that was a
-// channel seat's, moved from that seat to the seat to.
-func (e Env) noteSeatTaken(ctx context.Context, hub core.HubKey, session string, from, to core.Seat) error {
-	return e.noteSeatEvent(ctx, hub, session, store.Change{Kind: store.JournalSeat, Event: eventSeatTaken, ToSeat: from, FromSeat: to})
+// channel seat's, moved from that seat to the seat to, as ownership transfer
+// rev of the Epic: each transfer is a note of its own, and the recovery of one
+// transfer's note is the same note.
+func (e Env) noteSeatTaken(ctx context.Context, hub core.HubKey, session string, from, to core.Seat, rev int64) error {
+	return e.noteSeatEvent(ctx, hub, session, store.Change{Kind: store.JournalSeat, Event: eventSeatTaken,
+		ToSeat: from, FromSeat: to, NoteKey: seatTakenKey(from, to, rev)})
+}
+
+// seatTakenKey is the stable identity of the note that an Epic moved from seat
+// from to seat to: the ownership transfer rev makes two transfers between the
+// same seats two notes, and the recovery of one transfer the same note.
+func seatTakenKey(from, to core.Seat, rev int64) string {
+	return eventSeatTaken + "|" + string(from) + "|" + string(to) + "|" + strconv.FormatInt(rev, 10)
+}
+
+// seatMessageKey is the stable identity of the note that an inbox entry of seq
+// and dedupe key waits for seat to: the ring's own identity, whatever outbox
+// entry or cursor publishes it.
+func seatMessageKey(to core.Seat, seq int64, dedupe string) string {
+	return eventSeatMessage + "|" + string(to) + "|" + strconv.FormatInt(seq, 10) + "|" + dedupe
 }
 
 // noteSeatEvent publishes c, a seat event, to the Hub's journal: one line a
 // channel seat reads with `corex hub watch`. Of an Epic (session named) it is
 // a change of the Epic's state, committed with it and published from its
 // outbox; of no Epic it is the journal's own line (store.AppendSeatEvent).
+// c.NoteKey is the note's own identity: the journal keeps one line per key,
+// so a note published again by a retry after its receipt was lost is found
+// there and appended no second time.
 func (e Env) noteSeatEvent(ctx context.Context, hub core.HubKey, session string, c store.Change) error {
 	if hub.Dir() == "" {
 		return nil
@@ -165,22 +185,11 @@ func (e Env) noteSeatEvent(ctx context.Context, hub core.HubKey, session string,
 	c.Kind = store.JournalSeat
 	at := e.Now().UTC()
 	if session == "" {
-		_, err := e.Store.AppendSeatEvent(ctx, hub.Dir(), store.JournalEntry{At: at, Kind: store.JournalSeat, Event: c.Event, ToSeat: c.ToSeat, FromSeat: c.FromSeat, HubSeq: c.HubSeq})
+		_, err := e.Store.AppendSeatEvent(ctx, hub.Dir(), store.JournalEntry{At: at, Kind: store.JournalSeat, Event: c.Event, ToSeat: c.ToSeat, FromSeat: c.FromSeat, HubSeq: c.HubSeq, NoteKey: c.NoteKey})
 		return err
 	}
-	key := store.SeatNoteKey(c)
 	st, err := e.Store.CommitEpicState(ctx, session, at, func(st *store.EpicState) error {
-		// The note is its own identity, not the commit's: a publisher that
-		// died between the journal and the receipt that says so publishes
-		// the same note again, and it is found here and not appended twice.
-		if slices.Contains(st.SeatNoted, key) {
-			return nil
-		}
 		st.Note(at, []string{hub.Dir()}, c)
-		st.SeatNoted = append(st.SeatNoted, key)
-		if len(st.SeatNoted) > seatNotedMax {
-			st.SeatNoted = st.SeatNoted[len(st.SeatNoted)-seatNotedMax:]
-		}
 		return nil
 	})
 	if err != nil {
@@ -188,7 +197,3 @@ func (e Env) noteSeatEvent(ctx context.Context, hub core.HubKey, session string,
 	}
 	return e.publishPending(ctx, st)
 }
-
-// seatNotedMax is how many seat notes a state remembers as noted: a retry
-// follows the crash it recovers from at once, so the last few are enough.
-const seatNotedMax = 64

@@ -255,8 +255,9 @@ func TestAProjectAnswerGoesToTheChannelSeatThatAsked(t *testing.T) {
 }
 
 // A channel ring interrupted between the journal write and its own receipt is
-// told once: the note is its own identity in the Epic's state, so the retry
-// finds it already noted and publishes nothing new.
+// told once: the note carries the ring's own identity into the journal, which
+// keeps one line per identity, so the retry appends nothing new however long
+// it takes.
 func TestAChannelRingToldTwiceIsOneEvent(t *testing.T) {
 	e, key, hub, _ := channelSeatWorld(t)
 	ctx := context.Background()
@@ -286,6 +287,22 @@ func TestAChannelRingToldTwiceIsOneEvent(t *testing.T) {
 	if r = ringRecord(t, e, x[0]); r.Seat != core.ChannelSeat("notes") || r.SeatedAt.IsZero() {
 		t.Errorf("after the retry: %+v, want the seat settled", r)
 	}
+	// However many other notes the journal takes meanwhile, the retry of this
+	// one is still the same note: nothing bounds how long the receipt may
+	// stay unsettled.
+	for i := range 100 {
+		if err := e.noteSeatEvent(ctx, x[0].HubKey, key.SessionID, store.Change{Event: eventSeatMessage,
+			ToSeat: core.ChannelSeat("notes"), HubSeq: int64(1000 + i), NoteKey: seatMessageKey(core.ChannelSeat("notes"), int64(1000+i), "other")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.Seat, r.SeatedAt = "", time.Time{}
+	if err := e.Store.PutHubRing(r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ringOnce(ctx, x[0], false); err != nil {
+		t.Fatalf("ring a third time: %v", err)
+	}
 	w, err := e.WatchHub(ctx, noEnv, HubWatchRequest{Hub: hub})
 	if err != nil {
 		t.Fatal(err)
@@ -297,6 +314,43 @@ func TestAChannelRingToldTwiceIsOneEvent(t *testing.T) {
 		}
 	}
 	if told != 1 {
-		t.Errorf("the journal told the channel seat %d times, want once: %+v", told, w.Changes)
+		t.Errorf("the journal told the channel seat %d times, want once", told)
+	}
+}
+
+// Every transfer of an Epic is a note of its own: two transfers between the
+// same two seats are two notes, and the recovery of one transfer's note is the
+// same note.
+func TestAChannelTransferIsToldEachTime(t *testing.T) {
+	e, key, hub, _ := channelSeatWorld(t)
+	ctx := context.Background()
+	take := func() {
+		t.Helper()
+		if _, err := e.TakeEpic(ctx, noEnv, TakeRequest{Hub: hub, Session: key.SessionID, Force: true, Asked: "let notes own it"}); err != nil {
+			t.Fatalf("take by the channel seat: %v", err)
+		}
+	}
+	back := func() {
+		t.Helper()
+		if _, err := takeAs(t, e, "claude-09", TakeRequest{Hub: hub, Session: key.SessionID, Force: true, Asked: "claude-09 takes it back"}); err != nil {
+			t.Fatalf("take back by the pane: %v", err)
+		}
+	}
+	take()
+	back()
+	take()
+	back()
+	w, err := e.WatchHub(ctx, noEnv, HubWatchRequest{Hub: hub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	told := 0
+	for _, c := range w.Changes {
+		if c.Event == eventSeatTaken && c.ToSeat == core.ChannelSeat("notes") {
+			told++
+		}
+	}
+	if told != 2 {
+		t.Errorf("the channel seat was told of %d transfers, want 2: %+v", told, w.Changes)
 	}
 }

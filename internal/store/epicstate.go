@@ -288,6 +288,10 @@ type Change struct {
 	ToSeat   core.Seat `json:"to_seat,omitempty"`
 	FromSeat core.Seat `json:"from_seat,omitempty"`
 	HubSeq   int64     `json:"hub_seq,omitempty"`
+	// NoteKey is the stable identity of a seat event (the ring or the
+	// ownership transfer it tells of): the journal keeps one line per key,
+	// however many times a retry publishes the same note.
+	NoteKey string `json:"note_key,omitempty"`
 }
 
 // OutboxEntry is one immutable change of an Epic state, with the Hubs whose
@@ -307,6 +311,7 @@ type OutboxEntry struct {
 	ToSeat    core.Seat    `json:"to_seat,omitempty"`
 	FromSeat  core.Seat    `json:"from_seat,omitempty"`
 	HubSeq    int64        `json:"hub_seq,omitempty"`
+	NoteKey   string       `json:"note_key,omitempty"`
 	Targets   []string     `json:"targets,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
@@ -354,11 +359,6 @@ type EpicState struct {
 
 	OutboxSeq     int64         `json:"outbox_seq,omitempty"`
 	PendingOutbox []OutboxEntry `json:"pending_outbox,omitempty"`
-	// SeatNoted are the seat events this state has already noted, by their
-	// stable key (SeatNoteKey): a publisher that died between the journal and
-	// its own receipt publishes the note again to the same key, and the retry
-	// finds it here and appends nothing new.
-	SeatNoted []string `json:"seat_noted,omitempty"`
 	// Applied is each target Hub's published watermark: the highest outbox
 	// Seq its journal has kept.
 	Applied map[string]int64 `json:"applied_seq,omitempty"`
@@ -380,13 +380,6 @@ type SupervisorHealth struct {
 	Unknown          jsontext.Value `json:",embed"`
 }
 
-// SeatNoteKey is the stable identity of a seat event: the event, the seat it
-// is for and from, and the Hub inbox entry it is about (0 for none). The same
-// key again is the same event, whatever outbox Seq another commit gives it.
-func SeatNoteKey(c Change) string {
-	return c.Event + "|" + string(c.ToSeat) + "|" + string(c.FromSeat) + "|" + strconv.FormatInt(c.HubSeq, 10)
-}
-
 // Note records c as a change of this commit, for the Hubs given (deduplicated
 // and sorted; none for an Epic of no Hub), appends it to the pending outbox,
 // and returns its outbox Seq. The caller commits the state that carries it
@@ -396,7 +389,7 @@ func (st *EpicState) Note(at time.Time, targets []string, c Change) int64 {
 	e := OutboxEntry{Seq: st.OutboxSeq, Rev: st.StateSeq + 1, At: at.UTC(), Kind: c.Kind, Event: c.Event,
 		Opened: slices.Clip(slices.Clone(c.Opened)), Resolved: slices.Clip(slices.Clone(c.Resolved)),
 		Escalated: slices.Clip(slices.Clone(c.Escalated)), Updated: slices.Clip(slices.Clone(c.Updated)),
-		ToSeat: c.ToSeat, FromSeat: c.FromSeat, HubSeq: c.HubSeq}
+		ToSeat: c.ToSeat, FromSeat: c.FromSeat, HubSeq: c.HubSeq, NoteKey: c.NoteKey}
 	for _, t := range targets {
 		if t != "" && !slices.Contains(e.Targets, t) {
 			e.Targets = append(e.Targets, t)
@@ -676,6 +669,7 @@ type JournalEntry struct {
 	ToSeat    core.Seat    `json:"to_seat,omitempty"`
 	FromSeat  core.Seat    `json:"from_seat,omitempty"`
 	HubSeq    int64        `json:"hub_seq,omitempty"`
+	NoteKey   string       `json:"note_key,omitempty"`
 	// Extras are the members of the pending change this corex has no field
 	// for, kept under a name of their own (journalFor): a member a later corex
 	// added to a change never stands where the journal's own fields are.
@@ -690,7 +684,7 @@ type JournalEntry struct {
 func journalFor(session string, e OutboxEntry, seq int64) JournalEntry {
 	return JournalEntry{Schema: EpicStateSchema, Seq: seq, At: e.At.UTC(), Session: session, Rev: e.Rev, OutSeq: e.Seq,
 		Kind: e.Kind, Event: e.Event, Opened: e.Opened, Resolved: e.Resolved, Escalated: e.Escalated, Updated: e.Updated,
-		ToSeat: e.ToSeat, FromSeat: e.FromSeat, HubSeq: e.HubSeq, Extras: slices.Clip(e.Unknown)}
+		ToSeat: e.ToSeat, FromSeat: e.FromSeat, HubSeq: e.HubSeq, NoteKey: e.NoteKey, Extras: slices.Clip(e.Unknown)}
 }
 
 // journalLine is e as a journal keeps it: "<length> <crc32> <json>\n".
@@ -833,6 +827,14 @@ func (s Store) appendJournal(ctx context.Context, hub, session string, e OutboxE
 			}
 			return 0, nil
 		}
+		if e.NoteKey != "" && x.NoteKey == e.NoteKey {
+			// The same note, published again by a retry that committed a new
+			// outbox entry for it: the journal keeps it once.
+			if err := flushJournal(f); err != nil {
+				return 0, err
+			}
+			return 0, nil
+		}
 	}
 	if seq == math.MaxInt64 {
 		return 0, fmt.Errorf("the journal of %s has reached its last cursor", hub)
@@ -894,6 +896,11 @@ func (s Store) AppendSeatEvent(ctx context.Context, hub string, e JournalEntry) 
 	for _, x := range entries {
 		if x.Seq > seq {
 			seq = x.Seq
+		}
+		if e.NoteKey != "" && x.NoteKey == e.NoteKey {
+			// The same note again: the journal keeps one line per key, and
+			// the retry is told where the line it wrote is.
+			return x.Seq, nil
 		}
 	}
 	if seq == math.MaxInt64 {

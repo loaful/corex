@@ -300,7 +300,8 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 		if r.Seat == to.Seat && !r.SeatedAt.IsZero() {
 			return ringOutcome{Status: ringDelivered, ToSeat: to.Seat, Route: routeOwnerHeard}, nil
 		}
-		if err := e.noteSeatEvent(ctx, x.HubKey, x.Epic, store.Change{Event: eventSeatMessage, ToSeat: to.Seat, HubSeq: x.Seq}); err != nil {
+		if err := e.noteSeatEvent(ctx, x.HubKey, x.Epic, store.Change{Event: eventSeatMessage, ToSeat: to.Seat, HubSeq: x.Seq,
+			NoteKey: seatMessageKey(to.Seat, x.Seq, x.DedupeKey)}); err != nil {
 			return ringOutcome{Status: ringWaiting, ToSeat: to.Seat, Route: routeLookupFailed}, err
 		}
 		r.Seat, r.SeatedAt = to.Seat, e.Now().UTC()
