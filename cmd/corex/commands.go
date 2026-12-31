@@ -850,7 +850,7 @@ func commands() []*cli.Command {
 			Tier: cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:     "{endpoint: {endpoint_id, hub_key, hub_dir, label, state, generation, process, opened_at, closed_at, revoked_at, registered_at, human_surface, notify}, changed, dry_run}",
 			Guardrails: []string{"the user's own shell's alone (cli.TierUser): an agent is refused user_only", "registering an endpoint the user revoked registers it again; it takes no binding until then"},
-			Examples:   []string{"corex endpoint register her --hub ~/me --notify all --human-surface", "corex endpoint register her --hub ~/me --dry-run"},
+			Examples:   []string{"corex endpoint register notes --hub ~/me --notify all --human-surface", "corex endpoint register notes --hub ~/me --dry-run"},
 			Run:        endpointRegister,
 		},
 		{
@@ -860,7 +860,7 @@ func commands() []*cli.Command {
 			Tier:  cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:     "{endpoint: {endpoint_id, hub_key, hub_dir, label, state, generation, process, opened_at, closed_at, revoked_at, registered_at, human_surface, notify}, changed, dry_run}",
 			Guardrails: []string{"the user's own shell's alone (cli.TierUser): an agent is refused user_only", "a revoked endpoint takes no binding until it is registered again"},
-			Examples:   []string{"corex endpoint revoke her --hub ~/me", "corex endpoint revoke her --hub ~/me --dry-run"},
+			Examples:   []string{"corex endpoint revoke notes --hub ~/me", "corex endpoint revoke notes --hub ~/me --dry-run"},
 			Run:        endpointRevoke,
 		},
 		{
@@ -870,7 +870,7 @@ func commands() []*cli.Command {
 			Tier:  cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:     "{endpoint: {endpoint_id, hub_key, hub_dir, label, state, generation, process, opened_at, closed_at, revoked_at, registered_at, human_surface, notify}, changed, dry_run}; process is the pid and start time the binding names",
 			Guardrails: []string{"only the user or a seat of the Hub opens a binding of it", "the endpoint must be registered and not revoked (no_endpoint, endpoint_revoked)", "the binding is the endpoint's next generation; the same process bound again changes nothing"},
-			Examples:   []string{"corex endpoint open her --hub ~/me --pid 12345", "corex endpoint open her --hub ~/me --dry-run"},
+			Examples:   []string{"corex endpoint open notes --hub ~/me --pid 12345", "corex endpoint open notes --hub ~/me --dry-run"},
 			Run:        endpointOpen,
 		},
 		{
@@ -880,7 +880,7 @@ func commands() []*cli.Command {
 			Tier:  cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:     "{endpoint: {endpoint_id, hub_key, hub_dir, label, state, generation, process, opened_at, closed_at, revoked_at, registered_at, human_surface, notify}, changed, dry_run}",
 			Guardrails: []string{"only the user or a seat of the Hub closes a binding of it", "the endpoint stays registered; closing one that is not open changes nothing"},
-			Examples:   []string{"corex endpoint close her --hub ~/me", "corex endpoint close her --hub ~/me --dry-run"},
+			Examples:   []string{"corex endpoint close notes --hub ~/me", "corex endpoint close notes --hub ~/me --dry-run"},
 			Run:        endpointClose,
 		},
 		{
@@ -890,7 +890,7 @@ func commands() []*cli.Command {
 			Tier:  cli.TierUndoable, Mutating: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:     "the command's own output: this process is replaced by it",
 			Guardrails: []string{"only the user or a seat of the Hub runs a command as the endpoint's seat", "the endpoint must be registered and not revoked", "the binding is the endpoint's next generation"},
-			Examples:   []string{"corex endpoint run her --hub ~/me -- her wx start", "corex endpoint run her --hub ~/me -- /bin/sh -c 'corex epic list'"},
+			Examples:   []string{"corex endpoint run notes --hub ~/me -- notes start", "corex endpoint run notes --hub ~/me -- /bin/sh -c 'corex epic list'"},
 			Run:        endpointRun,
 		},
 		{

@@ -165,7 +165,10 @@ func (e Env) RevokeEndpoint(ctx context.Context, r EndpointRequest) (EndpointRes
 		return res, nil
 	}
 	now := e.Now().UTC()
-	ep.State, ep.Process, ep.ClosedAt, ep.RevokedAt = store.EndpointRevoked, store.Incarnation{}, nil, &now
+	// The incarnation that was bound stays on the record: it is a process
+	// that spoke for the Hub once, and one that is still running is never
+	// taken for the user's own shell.
+	ep.State, ep.ClosedAt, ep.RevokedAt = store.EndpointRevoked, nil, &now
 	res.Endpoint, res.Changed = ep, true
 	if r.DryRun {
 		return res, nil
@@ -252,7 +255,9 @@ func (e Env) CloseEndpoint(ctx context.Context, r EndpointRequest) (EndpointResu
 		return res, nil
 	}
 	now := e.Now().UTC()
-	ep.State, ep.Process, ep.ClosedAt = store.EndpointClosed, store.Incarnation{}, &now
+	// Process stays: a bound incarnation is never taken for the user's shell
+	// while it lives.
+	ep.State, ep.ClosedAt = store.EndpointClosed, &now
 	res.Endpoint, res.Changed = ep, true
 	if r.DryRun {
 		return res, nil
@@ -261,6 +266,29 @@ func (e Env) CloseEndpoint(ctx context.Context, r EndpointRequest) (EndpointResu
 		return EndpointResult{}, err
 	}
 	return res, nil
+}
+
+// ListEndpoints is `corex endpoint list`: the endpoints of the Hub the
+// Operator speaks for, or of the Hub flag names. A seat reads its own Hub's
+// endpoints, and another Hub's are refused (Authorize); the user's own shell
+// reads any.
+func (e Env) ListEndpoints(op Operator, flag string) (string, []EndpointView, error) {
+	dir, err := hubFlagDir(flag)
+	if err != nil {
+		return "", nil, err
+	}
+	if dir == "" {
+		if op.HubDir != "" {
+			dir = op.HubDir
+		} else if dir, err = e.defaultHubDir(); err != nil {
+			return "", nil, err
+		}
+	}
+	if err := e.Authorize(op, CapEndpointBind, Target{HubDir: dir}); err != nil {
+		return "", nil, err
+	}
+	items, err := e.Endpoints(dir)
+	return dir, items, err
 }
 
 // Endpoints lists the endpoints registered for the Hub directory dir, each
@@ -291,11 +319,14 @@ func (e Env) EndpointExec(ctx context.Context, id, hub string, argv []string) er
 	if len(argv) == 0 {
 		return fmt.Errorf("%w: endpoint run needs a command", ErrUsage)
 	}
-	if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: id, Hub: hub}); err != nil {
-		return err
-	}
+	// The command is looked up before the binding changes: a command that
+	// cannot start leaves the endpoint's binding, and its generation, as it
+	// was.
 	path, err := exec.LookPath(argv[0])
 	if err != nil {
+		return err
+	}
+	if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: id, Hub: hub}); err != nil {
 		return err
 	}
 	return syscall.Exec(path, argv, os.Environ())
@@ -306,16 +337,34 @@ func (e Env) EndpointExec(ctx context.Context, id, hub string, argv []string) er
 // and the endpoint still open. A binding whose process is gone, or whose pid
 // another process holds now, is no seat.
 func (e Env) boundEndpoint(ancestors []proc) (store.Endpoint, bool, error) {
-	eps, err := e.Store.BoundEndpoints()
+	return e.seatEndpoint(ancestors, true)
+}
+
+// retiredEndpoint is the endpoint a process among ancestors was bound to and
+// no longer is: its binding was closed, or the user revoked the endpoint,
+// and the incarnation still runs. Such a process lost its say, and is not the
+// user's own shell either: it stays refused until it exits.
+func (e Env) retiredEndpoint(ancestors []proc) (store.Endpoint, bool, error) {
+	return e.seatEndpoint(ancestors, false)
+}
+
+// seatEndpoint is the endpoint record whose Process is one of ancestors, by
+// the same pid and start time as the binding recorded: an open one when open
+// is true, else one whose binding ended (closed or revoked).
+func (e Env) seatEndpoint(ancestors []proc, open bool) (store.Endpoint, bool, error) {
+	eps, err := e.Store.SeatEndpoints()
 	if err != nil {
 		return store.Endpoint{}, false, err
 	}
-	if len(eps) == 0 {
-		return store.Endpoint{}, false, nil
-	}
 	byPID := map[int][]store.Endpoint{}
 	for _, ep := range eps {
+		if ep.Bound() != open || ep.Process.PID <= 1 {
+			continue
+		}
 		byPID[ep.Process.PID] = append(byPID[ep.Process.PID], ep)
+	}
+	if len(byPID) == 0 {
+		return store.Endpoint{}, false, nil
 	}
 	for _, p := range ancestors {
 		if p.PID <= 1 {

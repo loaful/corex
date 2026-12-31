@@ -112,11 +112,7 @@ func endpointList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	dir, err := hubDirOf(in.Str("hub"), op)
-	if err != nil {
-		return cli.Result{}, err
-	}
-	items, err := env.Endpoints(dir)
+	dir, items, err := env.ListEndpoints(op, in.Str("hub"))
 	if err != nil {
 		return cli.Result{}, err
 	}
@@ -135,18 +131,6 @@ func authorizeEndpoint(env app.Env, op app.Operator, hub string) error {
 
 // hubFlagDirOf is the Hub directory a --hub flag names, resolved; "" for none.
 func hubFlagDirOf(flag string) (string, error) { return app.HubFlagDir(flag) }
-
-// hubDirOf is the Hub a command of a seat reads when --hub names none: the
-// seat's own Hub, else the default Hub.
-func hubDirOf(flag string, op app.Operator) (string, error) {
-	if flag != "" {
-		return app.HubFlagDir(flag)
-	}
-	if op.HubDir != "" {
-		return op.HubDir, nil
-	}
-	return app.DefaultHubDir()
-}
 
 // endpointListResult is what endpoint list answers.
 type endpointListResult struct {

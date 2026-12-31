@@ -199,28 +199,40 @@ orphaned() {
 	# The user registers an endpoint of the Hub; a seat of the Hub binds a
 	# process to it, and that process and everything under it speaks for the
 	# Hub: admitted the Operator's commands, refused the user's own settings.
+	# The binding is a child of this shell, so the checks that come after are
+	# this shell's own again.
 	mkdir -p "$dir/hub-other"
-	corex_as user -- endpoint register her --hub "$dir/hub" --notify all
+	corex_as user -- endpoint register notes --hub "$dir/hub" --notify all
 	[ "$code" = 0 ] && ok "admitted: the user registers an endpoint" || fail "admitted: the user registers an endpoint: exit $code: $out"
-	corex_as claude-01 -- endpoint register her --hub "$dir/hub"
+	corex_as claude-01 -- endpoint register notes --hub "$dir/hub"
 	refused "an agent registers an endpoint" user_only
-	corex_as user -- endpoint open her --hub "$dir/hub" --pid $$
-	[ "$code" = 0 ] && ok "admitted: the user binds this process to the endpoint" || fail "admitted: the user binds this process to the endpoint: exit $code: $out"
-	# This shell and every command under it are channel:her now.
-	corex_as user -- hub notify --ref timer:2 --event-id seat --dry-run
-	passed "the endpoint's seat: hub notify"
-	corex_as user -- epic list
-	passed "the endpoint's seat: epic list"
-	corex_as user -- trust grant "$dir/hub" --dry-run
-	refused "the endpoint's seat: the user's own settings" user_only
-	# Another Hub's endpoint is no seat of this one's.
-	corex_as user -- endpoint open other --hub "$dir/hub-other"
-	denied "the seat binds another Hub's endpoint"
-	# Closing the binding ends the seat: the same process is the user again.
-	corex_as user -- endpoint close her --hub "$dir/hub"
-	[ "$code" = 0 ] && ok "admitted: the seat closes its Hub's binding" || fail "admitted: the seat closes its Hub's binding: exit $code: $out"
-	corex_as user -- trust grant "$dir/hub" --dry-run
-	passed "after the close: the user's own settings"
+	rm -f "$dir/seat.pid" "$dir/seat.failed"
+	(
+		while [ ! -s "$dir/seat.pid" ]; do sleep 0.05; done
+		seat_pid=$(<"$dir/seat.pid")
+		corex_as user -- endpoint open notes --hub "$dir/hub" --pid "$seat_pid"
+		[ "$code" = 0 ] && ok "admitted: the user binds a process to the endpoint" || fail "admitted: the user binds a process to the endpoint: exit $code: $out"
+		# This shell and every command under it are channel:notes now.
+		corex_as user -- hub notify --ref timer:2 --event-id seat --dry-run
+		passed "the endpoint's seat: hub notify"
+		corex_as user -- epic list
+		passed "the endpoint's seat: epic list"
+		corex_as user -- trust grant "$dir/hub" --dry-run
+		refused "the endpoint's seat: the user's own settings" user_only
+		# Another Hub's endpoint is no seat of this one's.
+		corex_as user -- endpoint open other --hub "$dir/hub-other"
+		denied "the seat binds another Hub's endpoint"
+		# Closing the binding ends the seat: the same process is refused, not
+		# the user's own shell, while it lives.
+		corex_as user -- endpoint close notes --hub "$dir/hub"
+		[ "$code" = 0 ] && ok "admitted: the seat closes its Hub's binding" || fail "admitted: the seat closes its Hub's binding: exit $code: $out"
+		corex_as user -- trust grant "$dir/hub" --dry-run
+		refused "after the close, the same process" user_only
+		echo "$failed" >"$dir/seat.failed"
+	) &
+	echo $! >"$dir/seat.pid"
+	wait $!
+	failed=$(<"$dir/seat.failed")
 
 	echo "== who passes the gate"
 	# The user's shell runs the Operator's commands and the user's settings.

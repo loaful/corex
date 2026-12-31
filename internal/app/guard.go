@@ -29,7 +29,24 @@ const (
 	// execution plane (Rule 0 of the gate), which never acts as the user or
 	// a control-plane seat.
 	GuardExecutionFence = "execution_fence"
+	// GuardEndpointRetired: the command descends from a process that was
+	// bound to an endpoint whose binding ended (closed, or revoked): it lost
+	// its say and is not the user's own shell either.
+	GuardEndpointRetired = "endpoint_retired"
 )
+
+// endpointRetiredRefused is the refusal of a command descending from a
+// process bound to an endpoint whose binding ended: it is no seat, and it is
+// not the user's shell while that incarnation lives.
+func endpointRetiredRefused(ep store.Endpoint) *fault.Error {
+	how := "its binding was closed"
+	if ep.State == store.EndpointRevoked {
+		how = "the user revoked the endpoint"
+	}
+	return guardRefused(GuardEndpointRetired,
+		"a process that was bound to an endpoint speaks for nothing once that binding ends; run the command from the user's own shell, or bind the endpoint again",
+		"this command descends from pid %d, which was bound to the endpoint %s of %s, and %s", ep.Process.PID, ep.ID, ep.HubDir, how)
+}
 
 // UserGate refuses a caller that is not the user's bare shell to a command of
 // tier TierUser (cli.TierUser): those change the user's own settings and are
@@ -69,6 +86,8 @@ func (e Env) UserGate(getenv func(string) string) error {
 		return guardRefused(GuardUserOnly, hint, "this command changes the user's own settings, and it runs under %s", r.rec.Handle)
 	case r.endpoint != nil:
 		return guardRefused(GuardUserOnly, hint, "this command changes the user's own settings, and it runs under the endpoint %s", r.endpoint.ID)
+	case r.retired != nil:
+		return guardRefused(GuardUserOnly, hint, "this command changes the user's own settings, and it runs under pid %d, a process once bound to the endpoint %s", r.retired.Process.PID, r.retired.ID)
 	case len(r.others) > 0:
 		return guardRefused(GuardUserOnly, hint, "this command changes the user's own settings, and it runs under %s", r.others[0].Handle)
 	case r.harness != "":

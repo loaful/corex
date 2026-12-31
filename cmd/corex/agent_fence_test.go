@@ -45,7 +45,7 @@ func TestAgentProcessFence(t *testing.T) {
 		}
 	}
 
-	agentDir := filepath.Join(fence, "corex-agents-"+strconv.Itoa(os.Getuid()))
+	agentDir := filepath.Join(fence, "corex-fence-"+strconv.Itoa(os.Getuid()))
 	if err := os.MkdirAll(agentDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -70,8 +70,8 @@ func TestAgentProcessFence(t *testing.T) {
 set -u
 PID=$$
 START=$(awk -F')' '{split($2, f, " "); print f[20]}' /proc/$PID/stat)
-cat > "` + agentDir + `/$PID-$START.json" <<EOF
-{"handle":"claude-99","role":"implementer","delegated":true,"process":{"pid":$PID,"start_time":$START}}
+cat > "` + agentDir + `"/agent-$PID-$START.json <<EOF
+{"kind":"agent","handle":"claude-99","role":"implementer","process":{"pid":$PID,"start_time":$START}}
 EOF
 
 run() {

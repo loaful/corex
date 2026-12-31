@@ -213,6 +213,53 @@ func fenceEntries(dir string, ancestors []proc) ([]fenceEntry, error) {
 	return found, nil
 }
 
+// legacyConsultDir is where a corex that kept consult fences apart from the
+// rest of the execution plane recorded them, <FenceRoot>/corex-consult-<uid>,
+// one file per process, <pid>.json. It is read and never written: a consult
+// bootstrap that ran under an earlier version is fenced still, until that
+// process exits.
+func legacyConsultDir() string {
+	return filepath.Join(FenceRoot, "corex-consult-"+strconv.Itoa(os.Getuid()))
+}
+
+// legacyConsultFence is the registered consult process among ancestors in the
+// legacy registry, when one is: the same pid and the start time it recorded.
+func (e Env) legacyConsultFence(ancestors []proc) (fenceEntry, bool, error) {
+	if e.FenceDir != "" {
+		return fenceEntry{}, false, nil
+	}
+	dir, ok, err := checkedRegistryFor(legacyConsultDir(), "consult fence")
+	if err != nil || !ok {
+		return fenceEntry{}, false, err
+	}
+	for _, p := range ancestors {
+		if p.PID <= 1 {
+			continue
+		}
+		path := filepath.Join(dir, strconv.Itoa(p.PID)+".json")
+		b, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fenceEntry{}, false, err
+		}
+		var old struct {
+			Receipt string            `json:"receipt"`
+			Process store.Incarnation `json:"process"`
+		}
+		if err := json.Unmarshal(b, &old); err != nil {
+			return fenceEntry{}, false, fmt.Errorf("the consult fence entry %s: %w", path, err)
+		}
+		st, err := startTimeOf(p.PID)
+		if err != nil || st != old.Process.StartTime {
+			continue
+		}
+		return fenceEntry{Kind: FenceConsult, ID: old.Receipt, Process: old.Process}, true, nil
+	}
+	return fenceEntry{}, false, nil
+}
+
 // fencedLaunch is the nearest execution-plane launch among ancestors, when
 // one is: Rule 0 of the gate.
 func (e Env) fencedLaunch(ancestors []proc) (fenceEntry, bool, error) {
@@ -225,7 +272,7 @@ func (e Env) fencedLaunch(ancestors []proc) (fenceEntry, bool, error) {
 			return f, true, nil
 		}
 	}
-	return fenceEntry{}, false, nil
+	return e.legacyConsultFence(ancestors)
 }
 
 // registerFence records inc as the consult receipt id's bootstrap process.
@@ -245,7 +292,7 @@ func (e Env) fencedAncestor(ancestors []proc) (fenceEntry, bool, error) {
 			return f, true, nil
 		}
 	}
-	return fenceEntry{}, false, nil
+	return e.legacyConsultFence(ancestors)
 }
 
 // registerLaunch records inc as the process a launch of kind started, so

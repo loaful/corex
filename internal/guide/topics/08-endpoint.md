@@ -13,10 +13,10 @@ agent does.
 
 ```bash
 corex endpoint list --hub ~/me
-corex endpoint register her --hub ~/me --notify all --human-surface
-corex endpoint open her --hub ~/me --pid <pid>      # or: corex endpoint run her --hub ~/me -- <cmd>
-corex endpoint close her --hub ~/me
-corex endpoint revoke her --hub ~/me
+corex endpoint register notes --hub ~/me --notify all --human-surface
+corex endpoint open notes --hub ~/me --pid <pid>      # or: corex endpoint run notes --hub ~/me -- <cmd>
+corex endpoint close notes --hub ~/me
+corex endpoint revoke notes --hub ~/me
 ```
 
 `register` and `revoke` are the user's own shell's alone: an agent is refused

@@ -136,6 +136,26 @@ func (s Store) Endpoints(dir string) ([]Endpoint, error) {
 // gate); a record that cannot be read fails the walk, since a seat that
 // cannot be told is no seat.
 func (s Store) BoundEndpoints() ([]Endpoint, error) {
+	all, err := s.SeatEndpoints()
+	if err != nil {
+		return nil, err
+	}
+	var out []Endpoint
+	for _, e := range all {
+		if e.Bound() {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+// SeatEndpoints returns every endpoint record of every Hub of this store,
+// whatever its state, sorted by Hub directory and id: the open ones (whose
+// bound process speaks for the Hub), and the closed and revoked ones, whose
+// Process is the incarnation their seat ended with, so that a process bound
+// once is still known to have been bound, and is never taken for the user's
+// own shell. A record that cannot be read fails the walk.
+func (s Store) SeatEndpoints() ([]Endpoint, error) {
 	hubs, err := os.ReadDir(filepath.Join(s.P.Extensions(), "hubs"))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -166,7 +186,7 @@ func (s Store) BoundEndpoints() ([]Endpoint, error) {
 			if err != nil {
 				return nil, err
 			}
-			if ok && e.Bound() {
+			if ok && e.ID != "" {
 				out = append(out, e)
 			}
 		}

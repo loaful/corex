@@ -168,6 +168,10 @@ type runner struct {
 	// endpoint is the registered endpoint whose bound process this command
 	// descends from, when no pane's agent runs it: Rule 2 of the seat order.
 	endpoint *store.Endpoint
+	// retired is the endpoint a process above this command was bound to and
+	// no longer is (its binding closed, or the endpoint revoked): the
+	// incarnation lost its say and is not the user's shell either.
+	retired *store.Endpoint
 }
 
 // whoRuns identifies the caller from getenv, the records, and the process
@@ -178,19 +182,23 @@ type runner struct {
 // live agent's pane (a worker's nested `claude -p`). A Claude Code
 // background job with no record is refused: no pane shows it.
 func (e Env) whoRuns(getenv func(string) string) (runner, error) {
-	recs, err := e.agents()
-	if err != nil {
-		return runner{}, err
-	}
 	ancestors, err := e.ancestors()
 	if err != nil {
 		return runner{}, fmt.Errorf("tell which agent runs this command: %w", err)
 	}
 	r := runner{loc: Location{Server: getenv("REX_SERVER"), Block: getenv("REX_BLOCK")}, deep: len(ancestors) >= maxAncestors}
+	// Rule 0 is read from the process tree and the fence registry alone: a
+	// command descending from an execution-plane launch is refused before
+	// any agent record, session, or seat is read.
 	if f, ok, err := e.fencedLaunch(ancestors); err != nil {
 		return runner{}, operatorRefused(GuardOperatorOnly, "%v", err)
 	} else if ok {
 		r.fence = &f
+		return r, nil
+	}
+	recs, err := e.agents()
+	if err != nil {
+		return runner{}, err
 	}
 	res := matchEnvSessions(recs, getenv)
 	if len(res.ambiguous) > 0 {
@@ -257,6 +265,12 @@ func (e Env) whoRuns(getenv func(string) string) (runner, error) {
 		}
 		if ok {
 			r.endpoint, r.harness = &ep, ""
+		} else if ret, was, err := e.retiredEndpoint(ancestors); err != nil {
+			return runner{}, operatorRefused(GuardOperatorOnly, "%v", err)
+		} else if was {
+			// A process bound once and no longer is neither a seat nor the
+			// user's own shell.
+			r.retired, r.harness = &ret, ""
 		} else if r.harness == "" {
 			// No session variable names a harness, and one may still run the
 			// command: its tool shell can drop the variable (env -i).
@@ -341,15 +355,18 @@ func verifiedUnder(rec agent, session string, ancestors []proc) error {
 // operatorOf is r as an Operator, or the guard_denied refusal of the rule
 // that does not admit it.
 func (e Env) operatorOf(r runner) (Operator, error) {
-	if r.deep {
-		return Operator{}, operatorRefused(GuardOperatorOnly, "this command runs at least %d processes deep, too deep to tell which agent started it", maxAncestors)
-	}
 	// Rule 0: the execution-plane fence comes before every record and every
 	// seat. A command that descends from a launch of an Epic or a summon is
 	// the execution plane's, whatever its environment names and whatever
 	// endpoint it claims.
 	if r.fence != nil {
 		return Operator{}, executionFenceRefused(*r.fence)
+	}
+	if r.deep {
+		return Operator{}, operatorRefused(GuardOperatorOnly, "this command runs at least %d processes deep, too deep to tell which agent started it", maxAncestors)
+	}
+	if r.retired != nil {
+		return Operator{}, endpointRetiredRefused(*r.retired)
 	}
 	if r.rec == nil {
 		if len(r.others) > 0 {

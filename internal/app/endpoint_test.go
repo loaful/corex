@@ -23,7 +23,7 @@ func endpointWorld(t *testing.T) (Env, string) {
 	p := store.Paths{Home: t.TempDir()}
 	pid := os.Getpid()
 	e := Env{Paths: p, Store: store.Store{P: p}, Now: time.Now,
-		Ancestors: func() ([]proc, error) { return []proc{{PID: pid, Name: "her"}}, nil }}
+		Ancestors: func() ([]proc, error) { return []proc{{PID: pid, Name: "notes"}}, nil }}
 	hub, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -43,47 +43,47 @@ func TestEndpointLifecycle(t *testing.T) {
 	pid := os.Getpid()
 
 	// Nothing registered: open refuses, register validates its arguments.
-	if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub, PID: pid}); func() bool { _, r := faultReason(err); return r != "no_endpoint" }() {
+	if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, PID: pid}); func() bool { _, r := faultReason(err); return r != "no_endpoint" }() {
 		t.Errorf("open of an endpoint never registered: %v, want no_endpoint", err)
 	}
 	for _, bad := range []EndpointRequest{
 		{ID: "Her", Hub: hub},
-		{ID: "her", Hub: ""},
-		{ID: "her", Hub: hub, Notify: "some"},
+		{ID: "notes", Hub: ""},
+		{ID: "notes", Hub: hub, Notify: "some"},
 	} {
 		if _, err := e.RegisterEndpoint(ctx, bad); err == nil {
 			t.Errorf("register %+v: want a usage error", bad)
 		}
 	}
 
-	res, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub, Notify: NotifyAll, HumanSurface: true, Label: "the bridge", DryRun: true})
+	res, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, Notify: NotifyAll, HumanSurface: true, Label: "the bridge", DryRun: true})
 	if err != nil || !res.Changed || res.Endpoint.State != store.EndpointRegistered {
 		t.Fatalf("register (dry run): %+v %v", res, err)
 	}
 	if eps, err := e.Store.Endpoints(hub); err != nil || len(eps) != 0 {
 		t.Fatalf("a dry run wrote the endpoint: %v %v", eps, err)
 	}
-	res, err = e.RegisterEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub, Notify: NotifyAll, HumanSurface: true, Label: "the bridge"})
+	res, err = e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, Notify: NotifyAll, HumanSurface: true, Label: "the bridge"})
 	if err != nil || !res.Changed || res.Endpoint.State != store.EndpointRegistered || res.Endpoint.HubDir != hub {
 		t.Fatalf("register: %+v %v", res, err)
 	}
-	if res, err = e.RegisterEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub, Notify: NotifyAll, HumanSurface: true, Label: "the bridge"}); err != nil || res.Changed {
+	if res, err = e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, Notify: NotifyAll, HumanSurface: true, Label: "the bridge"}); err != nil || res.Changed {
 		t.Errorf("register again: %+v %v, want changed false", res, err)
 	}
 
 	// Open binds this process: generation 1.
-	res, err = e.OpenEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub, PID: pid, DryRun: true})
+	res, err = e.OpenEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, PID: pid, DryRun: true})
 	if err != nil || !res.Changed || res.Endpoint.State != store.EndpointOpen || res.Endpoint.Generation != 1 {
 		t.Fatalf("open (dry run): %+v %v", res, err)
 	}
 	if eps, _ := e.Store.Endpoints(hub); eps[0].State != store.EndpointRegistered {
 		t.Errorf("a dry run opened the endpoint: %+v", eps[0])
 	}
-	res, err = e.OpenEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub, PID: pid})
+	res, err = e.OpenEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, PID: pid})
 	if err != nil || !res.Changed || !res.Endpoint.Bound() || res.Endpoint.Process.PID != pid || res.Endpoint.Process.StartTime == 0 || res.Endpoint.Generation != 1 {
 		t.Fatalf("open: %+v %v", res, err)
 	}
-	if res, err = e.OpenEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub, PID: pid}); err != nil || res.Changed || res.Endpoint.Generation != 1 {
+	if res, err = e.OpenEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, PID: pid}); err != nil || res.Changed || res.Endpoint.Generation != 1 {
 		t.Errorf("open of the same process again: %+v %v, want no new generation", res, err)
 	}
 	views, err := e.Endpoints(hub)
@@ -92,33 +92,33 @@ func TestEndpointLifecycle(t *testing.T) {
 	}
 
 	// A binding whose process is gone is no seat, and the list says so.
-	res, err = e.OpenEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub, PID: exitedPID})
+	res, err = e.OpenEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, PID: exitedPID})
 	if err == nil {
 		t.Errorf("open of a process that is not running: %+v, want a refusal", res)
 	}
 
 	// Close ends the binding; the endpoint stays registered.
-	res, err = e.CloseEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub, DryRun: true})
+	res, err = e.CloseEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, DryRun: true})
 	if err != nil || !res.Changed || res.Endpoint.State != store.EndpointClosed {
 		t.Fatalf("close (dry run): %+v %v", res, err)
 	}
-	res, err = e.CloseEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub})
+	res, err = e.CloseEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub})
 	if err != nil || !res.Changed || res.Endpoint.State != store.EndpointClosed || res.Endpoint.Bound() || res.Endpoint.ClosedAt == nil {
 		t.Fatalf("close: %+v %v", res, err)
 	}
-	if res, err = e.CloseEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub}); err != nil || res.Changed {
+	if res, err = e.CloseEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub}); err != nil || res.Changed {
 		t.Errorf("close again: %+v %v, want changed false", res, err)
 	}
 
 	// Revoke ends the seat; open refuses until the user registers it again.
-	res, err = e.RevokeEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub})
+	res, err = e.RevokeEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub})
 	if err != nil || !res.Changed || res.Endpoint.State != store.EndpointRevoked || res.Endpoint.RevokedAt == nil {
 		t.Fatalf("revoke: %+v %v", res, err)
 	}
-	if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub, PID: pid}); func() bool { _, r := faultReason(err); return r != "endpoint_revoked" }() {
+	if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, PID: pid}); func() bool { _, r := faultReason(err); return r != "endpoint_revoked" }() {
 		t.Errorf("open of a revoked endpoint: %v, want endpoint_revoked", err)
 	}
-	res, err = e.RegisterEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub, Notify: NotifyNone})
+	res, err = e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, Notify: NotifyNone})
 	if err != nil || !res.Changed || res.Endpoint.State != store.EndpointRegistered || res.Endpoint.RevokedAt != nil {
 		t.Fatalf("register again after a revoke: %+v %v", res, err)
 	}
@@ -130,7 +130,7 @@ func TestEndpointLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "her", Hub: other}); err != nil {
+	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: other}); err != nil {
 		t.Fatalf("register for another Hub: %v", err)
 	}
 	if eps, err := e.Store.Endpoints(hub); err != nil || len(eps) != 1 {
@@ -141,26 +141,27 @@ func TestEndpointLifecycle(t *testing.T) {
 // TestEndpointSeatResolvesChannel: a command descending from the process an
 // endpoint's open bound is that endpoint's seat (Rule 2): channel:<id>, of
 // the Hub it was registered for, admitted by the Operator's gate and refused
-// the user's own settings. Closing the binding, revoking the endpoint, or the
-// process ending leaves the same caller the user again.
+// the user's own settings. Closing the binding or revoking the endpoint ends
+// its say, and the same process, still running, is neither a seat nor the
+// user's own shell: it is refused until it exits.
 func TestEndpointSeatResolvesChannel(t *testing.T) {
 	e, hub := endpointWorld(t)
 	ctx := context.Background()
 	pid := os.Getpid()
 	env := func(string) string { return "" }
 
-	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub}); err != nil {
+	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub, PID: pid}); err != nil {
+	if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, PID: pid}); err != nil {
 		t.Fatal(err)
 	}
 	op, err := e.ResolveOperator(env)
 	if err != nil {
 		t.Fatalf("ResolveOperator of the bound process: %v", err)
 	}
-	if !op.Channel() || op.User() || op.Personal() || op.Seat() != "channel:her" || op.HubDir != hub || op.By() != core.Handle("her") {
-		t.Fatalf("the bound process is %+v, want channel:her of %s", op, hub)
+	if !op.Channel() || op.User() || op.Personal() || op.Seat() != "channel:notes" || op.HubDir != hub || op.By() != core.Handle("notes") {
+		t.Fatalf("the bound process is %+v, want channel:notes of %s", op, hub)
 	}
 	if err := e.OperatorGate(env, core.NoSelfReads); err != nil {
 		t.Errorf("OperatorGate of the endpoint's seat: %v", err)
@@ -183,27 +184,73 @@ func TestEndpointSeatResolvesChannel(t *testing.T) {
 	// endpoint's seat still: Rule 2 comes before a harness no hook adopted.
 	harnessEnv := func(k string) string { return map[string]string{"CLAUDE_CODE_SESSION_ID": "s1"}[k] }
 	if op, err := e.ResolveOperator(harnessEnv); err != nil || !op.Channel() {
-		t.Errorf("a harness under the binding: %+v %v, want channel:her", op, err)
+		t.Errorf("a harness under the binding: %+v %v, want channel:notes", op, err)
 	}
-	// Close ends the seat: the same caller is the user.
-	if _, err := e.CloseEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub}); err != nil {
+	// Close ends the seat: the same process is refused, not the user.
+	if _, err := e.CloseEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub}); err != nil {
 		t.Fatal(err)
 	}
-	if op, err := e.ResolveOperator(env); err != nil || !op.User() {
-		t.Errorf("after the close: %+v %v, want the user", op, err)
+	if op, err := e.ResolveOperator(env); err == nil {
+		t.Errorf("after the close: %+v, want a refusal", op)
+	} else if code, reason := faultOf(err); code != fault.GuardDenied || reason != GuardEndpointRetired {
+		t.Errorf("after the close: %s/%s, want guard_denied/%s", code, reason, GuardEndpointRetired)
 	}
 	// Open again, then revoke: revoked is no seat either.
-	if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub, PID: pid}); err != nil {
+	if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, PID: pid}); err != nil {
 		t.Fatal(err)
 	}
 	if op, err := e.ResolveOperator(env); err != nil || !op.Channel() {
 		t.Fatalf("after opening again: %+v %v", op, err)
 	}
-	if _, err := e.RevokeEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub}); err != nil {
+	if _, err := e.RevokeEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub}); err != nil {
 		t.Fatal(err)
 	}
-	if op, err := e.ResolveOperator(env); err != nil || !op.User() {
-		t.Errorf("after the revoke: %+v %v, want the user", op, err)
+	if op, err := e.ResolveOperator(env); err == nil {
+		t.Errorf("after the revoke: %+v, want a refusal", op)
+	} else if code, reason := faultOf(err); code != fault.GuardDenied || reason != GuardEndpointRetired {
+		t.Errorf("after the revoke: %s/%s, want guard_denied/%s", code, reason, GuardEndpointRetired)
+	}
+	// A process no binding ever named is the user's shell still.
+	e2, _ := endpointWorld(t)
+	if op, err := e2.ResolveOperator(env); err != nil || !op.User() {
+		t.Errorf("a process bound to nothing: %+v %v, want the user", op, err)
+	}
+}
+
+// TestListEndpointsScope: endpoint list reads the endpoints of the Hub the
+// Operator speaks for. The user reads any Hub's; a seat reads its own Hub's
+// and is refused another's; an Operator that is no seat reads none.
+func TestListEndpointsScope(t *testing.T) {
+	e, hub := endpointWorld(t)
+	other, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, h := range []string{hub, other} {
+		if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: h}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	user := Operator{}
+	seat := Operator{Endpoint: &store.Endpoint{ID: "notes", HubDir: hub}, HubDir: hub}
+	standalone := Operator{Agent: &agent{Identity: store.Identity{Handle: "codex-02"}}}
+
+	if dir, items, err := e.ListEndpoints(user, other); err != nil || dir != other || len(items) != 1 {
+		t.Errorf("the user listing another Hub: %s %v %v", dir, items, err)
+	}
+	// No --hub: the seat's own Hub, and the default Hub for the user.
+	if dir, items, err := e.ListEndpoints(seat, ""); err != nil || dir != hub || len(items) != 1 {
+		t.Errorf("the seat listing its own Hub: %s %v %v", dir, items, err)
+	}
+	if _, _, err := e.ListEndpoints(seat, hub); err != nil {
+		t.Errorf("the seat listing its own Hub by flag: %v", err)
+	}
+	if _, _, err := e.ListEndpoints(seat, other); err == nil {
+		t.Errorf("the seat listing another Hub: want a refusal")
+	}
+	if _, _, err := e.ListEndpoints(standalone, hub); err == nil {
+		t.Errorf("a standalone agent listing a Hub: want a refusal")
 	}
 }
 
@@ -217,7 +264,7 @@ func TestAuthorizeSeatScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	user := Operator{}
-	seat := Operator{Endpoint: &store.Endpoint{ID: "her", HubDir: hub}, HubDir: hub}
+	seat := Operator{Endpoint: &store.Endpoint{ID: "notes", HubDir: hub}, HubDir: hub}
 	standalone := Operator{Agent: &agent{Identity: store.Identity{Handle: "codex-02"}}}
 	harness := Operator{Harness: core.Claude}
 	for _, cap := range []Cap{CapEpicOpen, CapEpicClose, CapEpicTake, CapEpicAmend, CapDeliveryClaim, CapProject, CapEndpointBind} {
@@ -257,18 +304,18 @@ func TestEndpointBoundEndpointMatchesProcess(t *testing.T) {
 	e, hub := endpointWorld(t)
 	ctx := context.Background()
 	pid := os.Getpid()
-	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub}); err != nil {
+	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub, PID: pid}); err != nil {
+	if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, PID: pid}); err != nil {
 		t.Fatal(err)
 	}
 	ancestors := []proc{{PID: pid}}
-	if ep, ok, err := e.boundEndpoint(ancestors); err != nil || !ok || ep.ID != "her" {
+	if ep, ok, err := e.boundEndpoint(ancestors); err != nil || !ok || ep.ID != "notes" {
 		t.Fatalf("boundEndpoint of the bound process: %+v %v %v", ep, ok, err)
 	}
 	// Rewrite the record's start time: the pid now names another incarnation.
-	ep, _, err := e.Store.EndpointOf(hub, "her")
+	ep, _, err := e.Store.EndpointOf(hub, "notes")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,14 +336,14 @@ func TestEndpointBoundEndpointMatchesProcess(t *testing.T) {
 func TestEndpointStoreRoundTrip(t *testing.T) {
 	e, hub := endpointWorld(t)
 	ctx := context.Background()
-	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "her", Hub: hub, Notify: NotifyOwned, Label: "l"}); err != nil {
+	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, Notify: NotifyOwned, Label: "l"}); err != nil {
 		t.Fatal(err)
 	}
-	ep, ok, err := e.Store.EndpointOf(hub, "her")
+	ep, ok, err := e.Store.EndpointOf(hub, "notes")
 	if err != nil || !ok || ep.Notify != NotifyOwned || ep.Label != "l" || ep.HubDir != hub {
 		t.Fatalf("EndpointOf: %+v %v %v", ep, ok, err)
 	}
-	path := e.Paths.EndpointPath(hub, "her")
+	path := e.Paths.EndpointPath(hub, "notes")
 	if !strings.Contains(path, store.HubDirHash(hub)) {
 		t.Errorf("the record is at %s, not under the Hub's own hash", path)
 	}

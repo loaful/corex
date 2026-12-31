@@ -247,14 +247,21 @@ func (e Env) openHubDir(op Operator, flag string) (string, error) {
 		return "", err
 	}
 	if op.Personal() {
-		key, err := e.hubOfSession(op.Agent.SessionID)
-		if err != nil {
-			return "", err
+		// The Hub the Operator speaks for, as operatorOf derived it: the
+		// session's, or the Hub of the project the agent holds as its
+		// Coordinator (never a fallback to the session's).
+		own := op.HubDir
+		if own == "" {
+			key, err := e.hubOfSession(op.Agent.SessionID)
+			if err != nil {
+				return "", err
+			}
+			own = key.Dir()
 		}
-		if dir != "" && key.Dir() != dir && !fsutil.DirWithin(op.Agent.Cwd, dir) {
+		if dir != "" && own != dir && !sameHubDir(dir, own) && !fsutil.DirWithin(op.Agent.Cwd, dir) {
 			return "", refusal(fault.PermissionDenied, "refused", "%s does not work in %s, and links its Epics to its own Hub", op.Agent.Handle, flag)
 		}
-		return key.Dir(), nil
+		return own, nil
 	}
 	if own, ok := op.seatHub(); ok {
 		if dir != "" && !sameHubDir(dir, own) {

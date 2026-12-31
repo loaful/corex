@@ -593,7 +593,11 @@ func (e Env) cockpitScope(op Operator, req CockpitViewRequest) (cockpitScope, er
 		if err != nil {
 			return cockpitScope{}, err
 		}
-		scope := cockpitScope{members: []core.Endpoint{me}, hubDir: me.Hub.Dir(), strict: true, self: &caller}
+		own := op.HubDir
+		if own == "" {
+			own = me.Hub.Dir()
+		}
+		scope := cockpitScope{members: []core.Endpoint{me}, hubDir: own, strict: true, self: &caller}
 		if req.Personal != "" {
 			// A filter inside the caller's own scope (§4.2(8)): members
 			// stays the caller alone, so naming anyone, live, departed, or
