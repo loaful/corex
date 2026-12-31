@@ -26,6 +26,7 @@ var commandCaps = map[string]app.Cap{
 	"epic amend show":     app.CapEpicRead,
 	"epic artifacts":      app.CapEpicRead,
 	"epic close":          app.CapEpicClose,
+	"epic delivery":       app.CapDeliveryClaim,
 	"epic delivery-claim": app.CapDeliveryClaim,
 	"epic diff":           app.CapEpicRead,
 	"epic list":           app.CapEpicRead,

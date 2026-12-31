@@ -131,3 +131,19 @@ grant head notarized is checked on disk now: one that moved since is
 that binding closes or the Epic changes hands — even back to the same seat;
 a replay is the claimant's own, and another seat's same `--op-id` is
 `publication_in_flight`.
+
+The claim's claimant drives the publication, one attempt at a time:
+
+```bash
+corex epic delivery <session_id> --state intent --claim-id <id> --op-id <id>
+corex epic delivery <session_id> --state dispatched --attempt-id <id> --op-id <id>
+corex epic delivery <session_id> --state accepted --attempt-id <id> --op-id <id>
+```
+
+The intent is the claim's pre-dispatch record (`claim_mismatch` for another
+claim's token) and mints the attempt's `attempt_id`; the fence is that
+attempt's alone (`attempt_mismatch`), one right per attempt
+(`publication_unreconciled`); the remote's `accepted` or `rejected` is
+recorded for it alone, whatever the claim's state. Only the claim's claimant,
+at the binding it names, writes the intent and the fence (`claim_not_yours`,
+`claimant_gone`); a voided claim's intent is dropped in that commit.

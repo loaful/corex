@@ -87,6 +87,11 @@ func (k DeliveryKey) SameDelivery(o DeliveryKey) bool {
 // again, and it keeps the reservation up across the claim's invalidation
 // until its outcome is recorded.
 type DeliveryPublication struct {
+	// ClaimID is the claim's own token, fresh on every claim: a claim taken
+	// again by the same seat under the same op id is another claim, and a
+	// publication act names the claim it is taken under (claim_mismatch for
+	// another).
+	ClaimID    string      `json:"claim_id,omitempty"`
 	ClaimState string      `json:"claim_state,omitempty"`
 	Claim      DeliveryKey `json:"claim,omitempty"`
 	// Seat is the seat that holds the claim, Handle the agent it ran as,
@@ -99,15 +104,23 @@ type DeliveryPublication struct {
 	// Generation, Hub, and Incarnation pin the binding the claimant held the
 	// claim at: a channel seat's endpoint binding (its generation in the Hub
 	// of the endpoint), a pane seat's agent incarnation. A replay is the same
-	// claimant at the same binding, and a claim whose binding no longer
-	// stands is void.
-	Generation  int         `json:"generation,omitempty"`
-	Hub         string      `json:"hub,omitempty"`
-	Incarnation string      `json:"incarnation,omitempty"`
-	OwnerRev    int64       `json:"owner_rev,omitempty"`
-	EpicSeat    string      `json:"epic_seat,omitempty"`
-	ClaimedAt   *time.Time  `json:"claimed_at,omitempty"`
-	Attempt     string      `json:"attempt,omitempty"`
+	// claimant at the same binding, a claim whose binding no longer stands is
+	// void, and the claim's claimant alone writes the publication's intent and
+	// its dispatch fence.
+	Generation  int        `json:"generation,omitempty"`
+	Hub         string     `json:"hub,omitempty"`
+	Incarnation string     `json:"incarnation,omitempty"`
+	OwnerRev    int64      `json:"owner_rev,omitempty"`
+	EpicSeat    string     `json:"epic_seat,omitempty"`
+	ClaimedAt   *time.Time `json:"claimed_at,omitempty"`
+	Attempt     string     `json:"attempt,omitempty"`
+	// AttemptID is the attempt's own token, fresh on every intent: the
+	// dispatch fence and the remote's outcome are given for it, so a receipt
+	// of an earlier attempt never settles a later one, and a delayed dispatch
+	// of an earlier attempt fences nothing. AttemptOpID is the request that
+	// wrote it, replayed under the claim's own token.
+	AttemptID   string      `json:"attempt_id,omitempty"`
+	AttemptOpID string      `json:"attempt_op_id,omitempty"`
 	AttemptKey  DeliveryKey `json:"attempt_key,omitempty"`
 	// RemoteOutcome is the remote's authoritative outcome of the dispatched
 	// attempt: pending while the call is out, accepted or rejected once the

@@ -3913,14 +3913,21 @@ the work epoch, and the ownership (`owner_rev`, `epic_seat`) it was taken
 under; a held claim that no longer names what stands is void, and the
 authority-revoking events — an escalation, an amendment, a new hand-back, a
 takeover, the close — void it in the same commit as the event. The
-publication attempt is separate: `intent` is the durable pre-dispatch intent
+publication attempt is separate, and each is named by its own token: the
+claim by `claim_id` (fresh on every claim) and the attempt by `attempt_id`
+(fresh on every intent). `intent` is the durable pre-dispatch intent
 (revocable — no external effect is possible from it, and it is dropped when
-the claim is voided), `dispatched` is the dispatch fence written before the
-publishing adapter makes its external call (one dispatch right per attempt:
-dispatched is reached from intent alone and never re-entered), and the
-remote's authoritative outcome (`accepted` or `rejected`, recorded whatever
-the claim's state, even after an escalation or a close won) moves it to
-`landed` or `not_landed`. While an attempt is unresolved (`intent` or
+the claim is voided) and names the claim it is taken under (`claim_mismatch`
+for another claim's token); `dispatched` is the dispatch fence written before
+the publishing adapter makes its external call, for the attempt the caller
+names alone (`attempt_mismatch` for another; one dispatch right per attempt:
+dispatched is reached from intent alone and never re-entered,
+`publication_unreconciled`); and the remote's authoritative outcome
+(`accepted` or `rejected`, recorded whatever the claim's state, even after an
+escalation or a close won, and for that attempt alone — a late receipt of an
+earlier attempt settles nothing) moves it to `landed` or `not_landed`. A
+retry of the same delivery key and the same op id is another attempt with its
+own token. While an attempt is unresolved (`intent` or
 `dispatched`) no claim is admitted (`publication_unreconciled`), and a
 dispatched attempt keeps the `publication_in_flight` reservation up across
 the claim's invalidation until its outcome is recorded. A landed delivery
@@ -3929,6 +3936,19 @@ identity is never claimed or dispatched again in any epoch
 (`delivery_landed`). Reconciliation clears the attempt slot and the
 reservation once nothing is in flight. The external call and its network
 I/O are the publishing adapter's alone.
+
+The claim's claimant drives those transitions through the CLI the publishing
+adapter runs: `corex epic delivery <session> --state intent --claim-id <id>`
+writes the intent and returns its `attempt_id` (a retry with the same
+`--op-id` under the same claim replays that attempt, `attempt_in_flight` for
+another intent), `--state dispatched --attempt-id <id>` writes the fence, and
+`--state accepted|rejected --attempt-id <id>` records the remote's outcome.
+Only the claim's own claimant at the binding the claim names writes the
+intent and the fence (`claim_not_yours` for another seat, `claimant_gone`
+when that binding closed — the claim is voided in that commit); the outcome
+asks only the seat's authority over the Epic, so an adapter that lost its
+record can still record what the remote answered. `app.DeliveryReconcile` and
+the Hub's sweep apply the record's reconciliation transitions.
 
 A claim is taken at the claimant's binding: a channel seat's endpoint
 generation in its Hub (the seats lock is held across the commit, the way

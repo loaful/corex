@@ -321,24 +321,31 @@ func TestADeliveryClaimIsOfTheSeatsOwnHub(t *testing.T) {
 }
 
 // deliveryBegin, deliveryDispatch, deliveryObserve, and deliveryReconcile
-// drive the publication of the held claim as the publishing adapter does.
+// drive the publication of the held claim as the publishing adapter does: the
+// intent names the claim it is taken under (claim_mismatch for another), and
+// the fence and the outcome name the attempt the intent minted.
 func deliveryBegin(t *testing.T, e Env, getenv func(string) string, opID string) DeliveryPublicationResult {
 	t.Helper()
-	res, err := asPane(e, "block:me").DeliveryBegin(context.Background(), getenv, DeliveryPublicationRequest{Session: "session:epic", OpID: opID})
+	res, err := asPane(e, "block:me").DeliveryBegin(context.Background(), getenv, DeliveryBeginRequest{Session: "session:epic", ClaimID: deliveryOf(t, e).ClaimID, OpID: opID})
 	if err != nil {
 		t.Fatalf("the publication intent: %v", err)
 	}
 	return res
 }
 
-func deliveryDispatch(t *testing.T, e Env, getenv func(string) string, opID string) (DeliveryPublicationResult, error) {
+func deliveryDispatch(t *testing.T, e Env, getenv func(string) string, attemptID string) (DeliveryPublicationResult, error) {
 	t.Helper()
-	return asPane(e, "block:me").DeliveryDispatch(context.Background(), getenv, DeliveryPublicationRequest{Session: "session:epic", OpID: opID})
+	return asPane(e, "block:me").DeliveryDispatch(context.Background(), getenv, DeliveryDispatchRequest{Session: "session:epic", AttemptID: attemptID, OpID: "op-dispatch"})
 }
 
-func deliveryObserve(t *testing.T, e Env, getenv func(string) string, outcome string) (DeliveryPublicationResult, error) {
+func deliveryObserve(t *testing.T, e Env, getenv func(string) string, attemptID, outcome string) (DeliveryPublicationResult, error) {
 	t.Helper()
-	return asPane(e, "block:me").DeliveryObserve(context.Background(), getenv, DeliveryObserveRequest{Session: "session:epic", Outcome: outcome, OpID: "op-1"})
+	return asPane(e, "block:me").DeliveryObserve(context.Background(), getenv, DeliveryObserveRequest{Session: "session:epic", AttemptID: attemptID, Outcome: outcome, OpID: "op-1"})
+}
+
+func deliveryReconcile(t *testing.T, e Env, getenv func(string) string) (DeliveryPublicationResult, error) {
+	t.Helper()
+	return asPane(e, "block:me").DeliveryReconcile(context.Background(), getenv, DeliveryReconcileRequest{Session: "session:epic", OpID: "op-1"})
 }
 
 // The durable pre-dispatch intent is revocable: an escalation that voids the
@@ -351,12 +358,11 @@ func TestAPublicationIntentIsDroppedWhenTheClaimIsVoided(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := deliveryBegin(t, e, personal, "op-1")
-	if !res.Changed || res.Attempt != store.AttemptIntent || !res.InFlight {
+	if !res.Changed || res.Attempt != store.AttemptIntent || !res.InFlight || res.AttemptID == "" {
 		t.Fatalf("the intent: %+v", res)
 	}
-	// A second begin while the intent stands is refused, the same op id
-	// replays.
-	if _, err := asPane(e, "block:me").DeliveryBegin(context.Background(), personal, DeliveryPublicationRequest{Session: "session:epic", OpID: "op-2"}); codeOf(err) != fault.Conflict || reasonOf(err) != "attempt_in_flight" {
+	// A second begin while the intent stands is refused.
+	if _, err := asPane(e, "block:me").DeliveryBegin(context.Background(), personal, DeliveryBeginRequest{Session: "session:epic", ClaimID: res.ClaimID, OpID: "op-2"}); codeOf(err) != fault.Conflict || reasonOf(err) != "attempt_in_flight" {
 		t.Fatalf("a second intent while one stands: %v", err)
 	}
 	appendOccurrence(t, e, "standstill:a", at.Add(time.Minute))
@@ -383,16 +389,19 @@ func TestADispatchedAttemptKeepsTheReservationUntilTheRemoteAnswers(t *testing.T
 		t.Fatal(err)
 	}
 	// A fence with no intent is refused: the intent comes first.
-	if _, err := deliveryDispatch(t, e, personal, "op-1"); codeOf(err) != fault.Conflict || reasonOf(err) != "no_publication_intent" {
+	if _, err := deliveryDispatch(t, e, personal, ""); codeOf(err) != fault.Conflict || reasonOf(err) != "no_publication_intent" {
 		t.Fatalf("the fence with no intent: %v", err)
 	}
-	deliveryBegin(t, e, personal, "op-1")
-	res, err := deliveryDispatch(t, e, personal, "op-1")
-	if err != nil || res.Attempt != store.AttemptDispatched || res.RemoteOutcome != store.RemotePending {
+	begun := deliveryBegin(t, e, personal, "op-1")
+	if begun.AttemptID == "" {
+		t.Fatalf("the intent minted no attempt token: %+v", begun)
+	}
+	res, err := deliveryDispatch(t, e, personal, begun.AttemptID)
+	if err != nil || res.Attempt != store.AttemptDispatched || res.RemoteOutcome != store.RemotePending || res.AttemptID != begun.AttemptID {
 		t.Fatalf("the fence: %+v %v", res, err)
 	}
 	// One dispatch right per attempt.
-	if _, err := deliveryDispatch(t, e, personal, "op-1"); codeOf(err) != fault.Conflict || reasonOf(err) != "publication_unreconciled" {
+	if _, err := deliveryDispatch(t, e, personal, begun.AttemptID); codeOf(err) != fault.Conflict || reasonOf(err) != "publication_unreconciled" {
 		t.Fatalf("a second fence: %v", err)
 	}
 	// The escalation voids the claim and keeps the reservation up.
@@ -407,17 +416,17 @@ func TestADispatchedAttemptKeepsTheReservationUntilTheRemoteAnswers(t *testing.T
 		t.Fatalf("a claim over an unresolved attempt: %v", err)
 	}
 	// A local reconcile leaves the dispatched attempt alone.
-	rec, err := asPane(e, "block:me").DeliveryReconcile(context.Background(), personal, DeliveryPublicationRequest{Session: "session:epic", OpID: "op-1"})
+	rec, err := deliveryReconcile(t, e, personal)
 	if err != nil || rec.Changed || rec.Attempt != store.AttemptDispatched || !rec.InFlight {
 		t.Fatalf("a reconcile with an attempt dispatched: %+v %v", rec, err)
 	}
 	// The remote rejects: the attempt is not_landed, the reservation still
 	// stands until reconciled, and then the claim at the new epoch is taken.
-	obs, err := deliveryObserve(t, e, personal, store.RemoteRejected)
+	obs, err := deliveryObserve(t, e, personal, begun.AttemptID, store.RemoteRejected)
 	if err != nil || !obs.Changed || obs.Attempt != store.AttemptNotLanded || obs.RemoteOutcome != "" || !obs.InFlight {
 		t.Fatalf("the rejected observation: %+v %v", obs, err)
 	}
-	rec, err = asPane(e, "block:me").DeliveryReconcile(context.Background(), personal, DeliveryPublicationRequest{Session: "session:epic", OpID: "op-1"})
+	rec, err = deliveryReconcile(t, e, personal)
 	if err != nil || !rec.Changed || rec.InFlight || rec.Attempt != store.AttemptNotLanded {
 		t.Fatalf("the reconcile after the rejection: %+v %v", rec, err)
 	}
@@ -436,11 +445,11 @@ func TestALandedDeliveryIsNeverClaimedAgain(t *testing.T) {
 	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"}); err != nil {
 		t.Fatal(err)
 	}
-	deliveryBegin(t, e, personal, "op-1")
-	if _, err := deliveryDispatch(t, e, personal, "op-1"); err != nil {
+	begun := deliveryBegin(t, e, personal, "op-1")
+	if _, err := deliveryDispatch(t, e, personal, begun.AttemptID); err != nil {
 		t.Fatal(err)
 	}
-	obs, err := deliveryObserve(t, e, personal, store.RemoteAccepted)
+	obs, err := deliveryObserve(t, e, personal, begun.AttemptID, store.RemoteAccepted)
 	if err != nil || !obs.Changed || obs.Attempt != store.AttemptLanded || obs.PubOutcome != store.PubOutcomeLanded || obs.State != store.DeliveryDone {
 		t.Fatalf("the accepted observation: %+v %v", obs, err)
 	}
@@ -448,7 +457,7 @@ func TestALandedDeliveryIsNeverClaimedAgain(t *testing.T) {
 	if d == nil || d.Landed != (store.DeliveryKey{Revision: 1, Seq: hb.Seq, Digest: hb.Digest}) || d.PubOutcome != store.PubOutcomeLanded || d.ClaimState != store.DeliveryDone {
 		t.Fatalf("the landed record: %+v", d)
 	}
-	rec, err := asPane(e, "block:me").DeliveryReconcile(context.Background(), personal, DeliveryPublicationRequest{Session: "session:epic", OpID: "op-1"})
+	rec, err := deliveryReconcile(t, e, personal)
 	if err != nil || !rec.Changed || rec.Attempt != store.AttemptNone || rec.InFlight || rec.Landed.Seq != hb.Seq {
 		t.Fatalf("the reconcile of the landed attempt: %+v %v", rec, err)
 	}
@@ -637,5 +646,212 @@ func TestAReplayIsTheClaimantsOwn(t *testing.T) {
 	}
 	if _, err := fromUser(e).DeliveryClaim(ctx, userEnv, DeliveryClaimRequest{Session: "session:epic", ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"}); codeOf(err) != fault.Conflict || reasonOf(err) != "publication_in_flight" {
 		t.Fatalf("another seat replaying the claimant's op id: %v", err)
+	}
+}
+
+// A receipt is recorded for the attempt its dispatch fenced alone: an attempt
+// that was rejected and reconciled is another attempt's history, and a late
+// receipt of it neither settles a later attempt nor fences it. A retry of the
+// same delivery key and the same op id is a new attempt with its own token.
+func TestAReceiptSettlesOnlyItsOwnAttempt(t *testing.T) {
+	e, personal, hb := deliveryClaimWorld(t)
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"}); err != nil {
+		t.Fatal(err)
+	}
+	a := deliveryBegin(t, e, personal, "op-1")
+	if _, err := deliveryDispatch(t, e, personal, a.AttemptID); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := deliveryObserve(t, e, personal, a.AttemptID, store.RemoteRejected); err != nil || obs.Attempt != store.AttemptNotLanded {
+		t.Fatalf("the rejection of the first attempt: %+v %v", obs, err)
+	}
+	// The claim still stands, so the reservation does too: the rejected
+	// attempt is history, and the claim may write another intent.
+	if rec, err := deliveryReconcile(t, e, personal); err != nil || rec.Changed || rec.Attempt != store.AttemptNotLanded || !rec.InFlight {
+		t.Fatalf("the reconcile after the rejection: %+v %v", rec, err)
+	}
+	// The same delivery key and the same op id again: another attempt, with
+	// its own token.
+	b := deliveryBegin(t, e, personal, "op-1")
+	if b.AttemptID == "" || b.AttemptID == a.AttemptID || b.Replayed {
+		t.Fatalf("the retry's attempt: %+v (the first was %q)", b, a.AttemptID)
+	}
+	if _, err := deliveryDispatch(t, e, personal, b.AttemptID); err != nil {
+		t.Fatal(err)
+	}
+	// A late receipt of the first attempt is refused, and the second attempt
+	// is left dispatched with its outcome unknown.
+	for _, outcome := range []string{store.RemoteRejected, store.RemoteAccepted} {
+		if _, err := deliveryObserve(t, e, personal, a.AttemptID, outcome); codeOf(err) != fault.Conflict || reasonOf(err) != "attempt_mismatch" {
+			t.Fatalf("a receipt of the earlier attempt (%s): %v", outcome, err)
+		}
+	}
+	d := deliveryOf(t, e)
+	if d == nil || d.Attempt != store.AttemptDispatched || d.AttemptID != b.AttemptID || d.RemoteOutcome != store.RemotePending {
+		t.Fatalf("the record after the stale receipt: %+v", d)
+	}
+	// The earlier attempt's dispatch fence does not reach the second attempt
+	// either.
+	if _, err := deliveryDispatch(t, e, personal, a.AttemptID); codeOf(err) != fault.Conflict || reasonOf(err) != "attempt_mismatch" {
+		t.Fatalf("a delayed fence of the earlier attempt: %v", err)
+	}
+	// The second attempt's own receipt settles it.
+	if obs, err := deliveryObserve(t, e, personal, b.AttemptID, store.RemoteRejected); err != nil || !obs.Changed || obs.Attempt != store.AttemptNotLanded {
+		t.Fatalf("the second attempt's own rejection: %+v %v", obs, err)
+	}
+}
+
+// The fence is the caller's own claim and attempt, compared inside the state
+// commit: an intent written under an earlier claim is no intent of the claim
+// that stands now, and a delayed dispatch of it neither succeeds nor consumes
+// the current claim's fence.
+func TestADelayedDispatchFencesOnlyTheAttemptItNames(t *testing.T) {
+	e, personal, hb := deliveryClaimWorld(t)
+	at := e.Now().UTC()
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"}); err != nil {
+		t.Fatal(err)
+	}
+	old := deliveryBegin(t, e, personal, "op-1")
+	// An escalation voids the claim and drops the undispatched intent.
+	appendOccurrence(t, e, "standstill:a", at.Add(time.Minute))
+	sweepEpic(t, e, at.Add(2*time.Minute))
+	if d := deliveryOf(t, e); d == nil || d.ClaimState != store.DeliveryVoided || d.Attempt != store.AttemptNone || d.PubInFlight {
+		t.Fatalf("the record after the escalation: %+v", d)
+	}
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(1), OpID: "op-2"}); err != nil {
+		t.Fatal(err)
+	}
+	next := deliveryBegin(t, e, personal, "op-2")
+	if next.AttemptID == "" || next.AttemptID == old.AttemptID {
+		t.Fatalf("the replacement intent: %+v (the old attempt was %q)", next, old.AttemptID)
+	}
+	// A fence that names no attempt is no fence of the intent that stands.
+	if _, err := deliveryDispatch(t, e, personal, ""); codeOf(err) != fault.Conflict || reasonOf(err) != "attempt_mismatch" {
+		t.Fatalf("a fence naming no attempt: %v", err)
+	}
+	// The delayed dispatch of the earlier attempt is refused and the current
+	// claim's intent is left where it stands.
+	if _, err := deliveryDispatch(t, e, personal, old.AttemptID); codeOf(err) != fault.Conflict || reasonOf(err) != "attempt_mismatch" {
+		t.Fatalf("the delayed fence of the earlier attempt: %v", err)
+	}
+	if d := deliveryOf(t, e); d == nil || d.Attempt != store.AttemptIntent || d.AttemptID != next.AttemptID || d.RemoteOutcome != "" {
+		t.Fatalf("the record after the delayed fence: %+v", d)
+	}
+	res, err := deliveryDispatch(t, e, personal, next.AttemptID)
+	if err != nil || res.Attempt != store.AttemptDispatched || res.AttemptID != next.AttemptID {
+		t.Fatalf("the fence of the attempt the caller named: %+v %v", res, err)
+	}
+}
+
+// The claimant's binding stands at the intent and at the fence, and the
+// caller must be that claimant: a live seat that is not the claim's claimant
+// writes neither, and once the claimant's binding closed the claim is void in
+// that same commit (claimant_gone) — its undispatched intent fences nothing
+// for anyone.
+func TestAClaimantsClosedBindingFencesNothing(t *testing.T) {
+	e, personal, hb := deliveryClaimWorld(t)
+	ctx := context.Background()
+	lc, _, err := e.Store.EpicLifecycle("session:epic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := lc.Hub.Dir()
+	real := startTimeOf
+	startTimeOf = func(pid int) (int64, error) { return int64(pid) * 10, nil }
+	t.Cleanup(func() { startTimeOf = real })
+	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, PID: channelPID}); err != nil {
+		t.Fatal(err)
+	}
+	realAnc := e.Ancestors
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: channelPID, Name: "notes"}}, nil }
+	claim, err := e.DeliveryClaim(ctx, noEnv, DeliveryClaimRequest{Session: "session:epic", ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"})
+	if err != nil || claim.Seat != core.ChannelSeat("notes") || claim.ClaimID == "" {
+		t.Fatalf("the channel seat's claim: %+v %v", claim, err)
+	}
+	begun, err := e.DeliveryBegin(ctx, noEnv, DeliveryBeginRequest{Session: "session:epic", ClaimID: claim.ClaimID, OpID: "op-1"})
+	if err != nil || begun.AttemptID == "" {
+		t.Fatalf("the channel seat's intent: %+v %v", begun, err)
+	}
+	// A live seat that is not the claimant writes neither the intent nor the
+	// fence of the channel's claim.
+	if _, err := asPane(e, "block:me").DeliveryBegin(ctx, personal, DeliveryBeginRequest{Session: "session:epic", ClaimID: claim.ClaimID, OpID: "op-9"}); codeOf(err) != fault.Conflict || reasonOf(err) != "claim_not_yours" {
+		t.Fatalf("another seat's intent on the channel's claim: %v", err)
+	}
+	if _, err := asPane(e, "block:me").DeliveryDispatch(ctx, personal, DeliveryDispatchRequest{Session: "session:epic", AttemptID: begun.AttemptID, OpID: "op-9"}); codeOf(err) != fault.Conflict || reasonOf(err) != "claim_not_yours" {
+		t.Fatalf("another seat's fence on the channel's attempt: %v", err)
+	}
+	// The endpoint closes: the claim's binding no longer stands, and the live
+	// seat's fence voids the claim and drops its intent in the same commit.
+	if _, err := e.CloseEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub}); err != nil {
+		t.Fatal(err)
+	}
+	e.Ancestors = realAnc
+	if _, err := asPane(e, "block:me").DeliveryDispatch(ctx, personal, DeliveryDispatchRequest{Session: "session:epic", AttemptID: begun.AttemptID, OpID: "op-9"}); codeOf(err) != fault.Conflict || reasonOf(err) != "claimant_gone" {
+		t.Fatalf("a fence of a claim whose claimant's binding closed: %v", err)
+	}
+	d := deliveryOf(t, e)
+	if d == nil || d.ClaimState != store.DeliveryVoided || d.Attempt != store.AttemptNone || d.PubInFlight || d.AttemptID != "" {
+		t.Fatalf("the record after the closed claimant's intent was dropped: %+v", d)
+	}
+	// The delivery is claimed again on what stands.
+	if res, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-2"}); err != nil || !res.Changed || res.Seat != core.PaneSeat("claude-01") {
+		t.Fatalf("the pane's claim after the endpoint closed: %+v %v", res, err)
+	}
+}
+
+// The intent is the claimant's own and its retry is the claimant's own too:
+// the same claim, the same claimant at the same binding, the same op id
+// replays that attempt; another seat with the same op id gets
+// claim_not_yours, and a claim token that names another claim is
+// claim_mismatch.
+func TestABeginReplayIsTheClaimantsOwn(t *testing.T) {
+	e, personal, hb := deliveryClaimWorld(t)
+	ctx := context.Background()
+	claim, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := deliveryBegin(t, e, personal, "op-1")
+	again := deliveryBegin(t, e, personal, "op-1")
+	if !again.Replayed || again.Changed || again.AttemptID != first.AttemptID {
+		t.Fatalf("the claimant's own retry: %+v (the first was %+v)", again, first)
+	}
+	if _, err := asPane(e, "block:me").DeliveryBegin(ctx, personal, DeliveryBeginRequest{Session: "session:epic", ClaimID: "not-this-claim", OpID: "op-3"}); codeOf(err) != fault.Conflict || reasonOf(err) != "claim_mismatch" {
+		t.Fatalf("an intent naming another claim: %v", err)
+	}
+	for _, opID := range []string{"op-1", "op-2"} {
+		if _, err := fromUser(e).DeliveryBegin(ctx, userEnv, DeliveryBeginRequest{Session: "session:epic", ClaimID: claim.ClaimID, OpID: opID}); codeOf(err) != fault.Conflict || reasonOf(err) != "claim_not_yours" {
+			t.Fatalf("the user's shell writing the pane's intent (%s): %v", opID, err)
+		}
+	}
+	d := deliveryOf(t, e)
+	if d == nil || d.Attempt != store.AttemptIntent || d.AttemptID != first.AttemptID || d.AttemptOpID != "op-1" {
+		t.Fatalf("the record after another seat's attempts: %+v", d)
+	}
+}
+
+// A held claim a record from before claim tokens wrote names no claim: it
+// stands for nothing, and the delivery is claimed again.
+func TestAClaimFromBeforeTokensIsClaimedAgain(t *testing.T) {
+	e, personal, hb := deliveryClaimWorld(t)
+	first, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store.CommitEpicState(context.Background(), "session:epic", e.Now().UTC(), func(st *store.EpicState) error {
+		st.Delivery.ClaimID = ""
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-2"})
+	if err != nil {
+		t.Fatalf("the claim over a record from before tokens: %v", err)
+	}
+	if !again.Changed || again.Replayed || again.ClaimID == "" || again.ClaimID == first.ClaimID {
+		t.Fatalf("the claim again: %+v (first %q)", again, first.ClaimID)
 	}
 }
