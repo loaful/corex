@@ -262,10 +262,10 @@ func fenceStands(a store.InterventionAnswer, s stopSnapshot) bool {
 		}
 		return s.clearedBy(a.Op, a.Hub, *f.Against)
 	default:
-		// Expecting the Epic not stopped: no stop stands, and the clear it
-		// stands at is the one the fence was taken at — a stop set and
-		// cleared again since is another transition, and the fence is stale.
-		return s.Stop == nil && (f.Epoch == 0 || f.Epoch == s.Epoch)
+		// Expecting the Epic not stopped: no stop stands, and the stop
+		// transition it stands at is the one the fence was taken at — a stop
+		// set and cleared since is another transition, and the fence is stale.
+		return s.Stop == nil && f.Epoch == s.Epoch
 	}
 }
 

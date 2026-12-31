@@ -1905,3 +1905,44 @@ func TestAnUncertainDeliveryKeepsTheStopItsSendEnded(t *testing.T) {
 		t.Fatalf("the question after the uncertain delivery: %+v", it)
 	}
 }
+
+// A fence taken while the Epic runs is the stop transition it was taken at:
+// a stop set and cleared between the fence and the send is another
+// transition, and the retry of the interrupted reply is refused
+// stopped_changed before anything is mailed, while a freshly fenced answer
+// goes through.
+func TestAFenceOnARunningEpicIsStaleAfterAStopAndClear(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	// The answer was taken while the Epic ran, and claimed its occurrence.
+	qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q.Seq, Intervention: id, StoreID: src.StoreID, Seq: src.Seq, Fenced: true, Stopped: boolPtr(false)}
+	if dec, err := e.claimAnswer(ctx, "session:e", id, "card-1", qreq, e.Now()); err != nil || dec.outcome != answerTake {
+		t.Fatalf("claim the answer: %+v %v", dec, err)
+	}
+	// A stop is set and cleared since: the Epic runs again, at another
+	// transition than the one the fence was taken at.
+	stop := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+	if err := e.Store.PutEpicStop(stop); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.EndEpicStop(ctx, "session:e", store.StopClearer{Agent: "agy-05"}, e.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	req := HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", Expect: fence(src, id, false)}
+	if res, err := e.SendToLead(ctx, userEnv, req); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged || res.MsgID != "" {
+		t.Fatalf("the retry of the reply fenced before a stop and clear: %+v %v", res, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 0 {
+		t.Fatalf("the refused send mailed: %v", ids)
+	}
+	// A freshly fenced answer — the Epic is running at the transition it is
+	// at now — claims the question and delivers once.
+	fresh, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "dev", OpID: "card-2", Expect: fence(src, id, false)})
+	if err != nil || fresh.MsgID == "" || !fresh.Claimed || fresh.Claim != claimConfirmed {
+		t.Fatalf("the refreshed answer: %+v %v", fresh, err)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionResolved || it.Answer == nil || it.Answer.Op != "card-2" {
+		t.Fatalf("the question after the refreshed answer: %+v", it)
+	}
+}
