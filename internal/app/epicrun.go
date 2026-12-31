@@ -144,6 +144,7 @@ func (e Env) projectLifecycle(ctx context.Context, session string, at time.Time)
 		}
 		shown := lc
 		x.Lifecycle = &shown
+		voidStaleDelivery(x, lc)
 		if closed {
 			var resolved []store.Resolution
 			for i := range x.Interventions {

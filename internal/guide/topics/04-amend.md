@@ -109,15 +109,18 @@ against: a hand-back an amendment left below the head is `stale_hand_back`
 `epic_closed` or `epic_closing` before the hand-back is judged at all; the
 chain must hold (`no_grant`, `grant_chain_broken`).
 
-An automated seat names the work epoch it claims under, the highest an
-escalation of the Epic reached (`work_epoch` in `epic state`): without it the
-claim is `work_epoch_required`, and one naming an epoch an escalation since
-advanced is `stale_work_epoch`. The user's own shell may omit it and takes the
-epoch as it stands.
+An automated seat names the work epoch it claims under, the Epic's
+`work_epoch` in `epic state`, which every escalation of any of its
+occurrences advances: without it the claim is `work_epoch_required`, and one
+naming an epoch an escalation since advanced is `stale_work_epoch`. The
+user's own shell may omit it and takes the epoch as it stands.
 
 While the claim stands the publication is in flight: a second claim is
 `publication_in_flight`, naming the claim's `owner` and `op_id`; the same
 request with the same `--op-id` replays (`replayed: true`). The claim stands
-for the hand-back, grant head, and owner it names: an amendment, a new
-hand-back, or a takeover of the Epic ends it, and the delivery is claimed
-again on what stands.
+for the hand-back, grant head, work epoch, and owner it names: an escalation,
+an amendment, a new hand-back, or a takeover of the Epic voids it in the
+commit of that event, and the delivery is claimed again on what stands. A
+delivery identity that already landed is never claimed again
+(`delivery_landed`), and no claim is admitted while a publication attempt is
+unresolved (`publication_unreconciled`).

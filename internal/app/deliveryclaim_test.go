@@ -32,6 +32,45 @@ func claimDelivery(e Env, getenv func(string) string, r DeliveryClaimRequest) (D
 
 func epochPtr(n int64) *int64 { return &n }
 
+// deliveryOf is the Epic's delivery record as it stands.
+func deliveryOf(t *testing.T, e Env) *store.DeliveryPublication {
+	t.Helper()
+	st, ok, err := e.Store.EpicStateOf("session:epic")
+	if err != nil || !ok {
+		t.Fatalf("the Epic's state: %v %v", ok, err)
+	}
+	return st.Delivery
+}
+
+// appendOccurrence appends an open owner_then_human occurrence whose ceiling
+// is at.
+func appendOccurrence(t *testing.T, e Env, id string, at time.Time) {
+	t.Helper()
+	if _, err := e.Store.CommitEpicState(context.Background(), "session:epic", e.Now().UTC(), func(st *store.EpicState) error {
+		ceiling := at
+		st.Interventions = append(st.Interventions, store.Intervention{
+			ID: id, Kind: store.InterventionStandstill, Severity: store.SeverityWarning, Status: store.InterventionOpen,
+			Audience: store.InterventionAudience{Tier: store.TierOwnerThenHuman, EscalateAt: &ceiling},
+			Subject:  id, OpenedAt: e.Now().UTC(),
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sweepEpic runs the Hub's sweep over the Epic's occurrences at at.
+func sweepEpic(t *testing.T, e Env, at time.Time) {
+	t.Helper()
+	lc, _, err := e.Store.EpicLifecycle("session:epic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.escalateDueInterventions(context.Background(), lc.Hub, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A Control-Plane seat claims the delivery of the Epic's verified hand-back:
 // the claim names the hand-back, the grant head it was verified against, and
 // the work epoch it was taken under, and stands as publication in flight. The
@@ -43,11 +82,16 @@ func TestADeliveryClaimIsTakenAgainstTheVerifiedHandBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.State != store.DeliveryInFlight || !res.Changed || res.Replayed || res.WorkEpoch != 0 || res.HandBackSeq != 1 || res.HandBackDigest != hb.Digest || res.GrantRevision != 1 || res.Seat != core.PaneSeat("claude-01") {
+	if res.State != store.DeliveryHeld || !res.PublicationInFlight || !res.Changed || res.Replayed || res.WorkEpoch != 0 || res.HandBackSeq != 1 || res.HandBackDigest != hb.Digest || res.GrantRevision != 1 || res.Seat != core.PaneSeat("claude-01") {
 		t.Fatalf("the claim: %+v", res)
 	}
+	d := deliveryOf(t, e)
+	if d == nil || d.ClaimState != store.DeliveryHeld || !d.PubInFlight || d.Attempt != store.AttemptNone || d.Seat != string(core.PaneSeat("claude-01")) ||
+		d.Claim != (store.DeliveryKey{Revision: 1, Seq: hb.Seq, Digest: hb.Digest, Epoch: 0}) {
+		t.Fatalf("the claim kept: %+v", d)
+	}
 	again, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"})
-	if err != nil || !again.Replayed || again.Changed || again.State != store.DeliveryInFlight {
+	if err != nil || !again.Replayed || again.Changed || again.State != store.DeliveryHeld {
 		t.Fatalf("the same claim again: %+v %v", again, err)
 	}
 	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-2"}); codeOf(err) != fault.Conflict || reasonOf(err) != "publication_in_flight" {
@@ -86,7 +130,7 @@ func TestADeliveryClaimIsRefusedOnAHandBackBelowTheHead(t *testing.T) {
 		t.Fatalf("the hand-back under r2: %+v %v", next, err)
 	}
 	res, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: next.Seq, ExpectedDigest: next.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"})
-	if err != nil || res.State != store.DeliveryInFlight || res.GrantRevision != 2 || res.HandBackSeq != 2 {
+	if err != nil || res.State != store.DeliveryHeld || res.GrantRevision != 2 || res.HandBackSeq != 2 {
 		t.Fatalf("the claim on the hand-back under the head: %+v %v", res, err)
 	}
 }
@@ -122,9 +166,9 @@ func TestADeliveryClaimOfAClosedOrClosingEpicIsRefusedFirst(t *testing.T) {
 }
 
 // An automated seat names the work epoch it claims under: the Epic's as it
-// stands, the highest an escalation reached. A claim with no epoch is
-// work_epoch_required, one naming an epoch an escalation since advanced is
-// stale_work_epoch, and the user's own shell may omit it.
+// stands, advanced by every escalation of any of its occurrences. A claim
+// with no epoch is work_epoch_required, one naming an epoch an escalation
+// since advanced is stale_work_epoch, and the user's own shell may omit it.
 func TestADeliveryClaimNamesTheWorkEpochAnEscalationAdvanced(t *testing.T) {
 	e, personal, hb := deliveryClaimWorld(t)
 	ctx := context.Background()
@@ -142,14 +186,45 @@ func TestADeliveryClaimNamesTheWorkEpochAnEscalationAdvanced(t *testing.T) {
 		t.Fatalf("a seat's claim naming no epoch: %v", err)
 	}
 	res, err := fromUser(e).DeliveryClaim(ctx, userEnv, DeliveryClaimRequest{Session: "session:epic", ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, OpID: "op-3"})
-	if err != nil || res.State != store.DeliveryInFlight || res.WorkEpoch != 1 {
+	if err != nil || res.State != store.DeliveryHeld || res.WorkEpoch != 1 {
 		t.Fatalf("the user's claim naming no epoch: %+v %v", res, err)
 	}
 }
 
+// The Epic's work epoch is one monotonic token, advanced in the same commit
+// as each escalation: two escalations of two occurrences move it twice, so a
+// worker holding the epoch before the second one cannot claim the delivery.
+func TestTheEpicWorkEpochAdvancesOnEveryEscalation(t *testing.T) {
+	e, personal, hb := deliveryClaimWorld(t)
+	at := e.Now().UTC()
+	appendOccurrence(t, e, "standstill:a", at.Add(time.Minute))
+	appendOccurrence(t, e, "standstill:b", at.Add(2*time.Minute))
+	sweepEpic(t, e, at.Add(90*time.Second))
+	st, _, err := e.Store.EpicStateOf("session:epic")
+	if err != nil || epicWorkEpoch(st) != 1 || st.WorkEpoch != 1 {
+		t.Fatalf("the Epic's epoch after the first escalation: %d %d %v", epicWorkEpoch(st), st.WorkEpoch, err)
+	}
+	if v, err := e.EpicStateOf("session:epic"); err != nil || v.WorkEpoch != 1 {
+		t.Fatalf("the projection's work_epoch: %d %v", v.WorkEpoch, err)
+	}
+	sweepEpic(t, e, at.Add(3*time.Minute))
+	st, _, err = e.Store.EpicStateOf("session:epic")
+	if err != nil || epicWorkEpoch(st) != 2 || st.WorkEpoch != 2 {
+		t.Fatalf("the Epic's epoch after the second escalation: %d %d %v", epicWorkEpoch(st), st.WorkEpoch, err)
+	}
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(1), OpID: "op-1"}); codeOf(err) != fault.Conflict || reasonOf(err) != "stale_work_epoch" {
+		t.Fatalf("a claim holding the epoch before the second escalation: %v", err)
+	}
+	res, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(2), OpID: "op-2"})
+	if err != nil || res.State != store.DeliveryHeld || res.WorkEpoch != 2 {
+		t.Fatalf("a claim at the Epic's epoch: %+v %v", res, err)
+	}
+}
+
 // A claim stands for the hand-back, grant head, and owner it was taken
-// against: a new hand-back, an amendment, or a takeover of the Epic ends it,
-// so the delivery is claimed again by the seat that lands the new one.
+// against: a new hand-back, an amendment, or a takeover of the Epic voids it
+// in the commit of the event, so the delivery is claimed again by the seat
+// that lands the new one.
 func TestADeliveryClaimStandsForTheHandBackGrantAndOwner(t *testing.T) {
 	e, personal, hb := deliveryClaimWorld(t)
 	ctx := context.Background()
@@ -165,6 +240,12 @@ func TestADeliveryClaimStandsForTheHandBackGrantAndOwner(t *testing.T) {
 	if err := e.Store.PutEpicLifecycle(lc); err != nil {
 		t.Fatal(err)
 	}
+	if err := e.projectLifecycle(ctx, "session:epic", e.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if d := deliveryOf(t, e); d == nil || d.ClaimState != store.DeliveryVoided || d.PubInFlight {
+		t.Fatalf("the claim after the Epic changed hands: %+v", d)
+	}
 	res, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-2"})
 	if err != nil || !res.Changed || res.Replayed {
 		t.Fatalf("a claim after the Epic changed hands: %+v %v", res, err)
@@ -174,14 +255,36 @@ func TestADeliveryClaimStandsForTheHandBackGrantAndOwner(t *testing.T) {
 	if err != nil || next.Seq != 2 {
 		t.Fatalf("the new hand-back: %+v %v", next, err)
 	}
+	if d := deliveryOf(t, e); d == nil || d.ClaimState != store.DeliveryVoided || d.PubInFlight {
+		t.Fatalf("the claim after a new hand-back: %+v", d)
+	}
 	res, err = claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: next.Seq, ExpectedDigest: next.Digest, WorkEpoch: epochPtr(0), OpID: "op-3"})
 	if err != nil || !res.Changed || res.HandBackSeq != 2 {
 		t.Fatalf("a claim on the new hand-back: %+v %v", res, err)
 	}
-	if cur, has, err := e.Store.DeliveryClaim("session:epic"); err != nil || !has || cur.HandBackSeq != 2 || cur.Seat != string(core.PaneSeat("claude-01")) {
-		t.Fatalf("the claim kept: %+v %v %v", cur, has, err)
+	if d := deliveryOf(t, e); d == nil || d.ClaimState != store.DeliveryHeld || d.Claim.Seq != 2 || d.Seat != string(core.PaneSeat("claude-01")) {
+		t.Fatalf("the claim kept: %+v", d)
 	}
-	_ = ctx
+}
+
+// An amendment voids the delivery claim: a held claim names the grant head
+// it was taken at, and the head moved.
+func TestAnAmendmentVoidsTheDeliveryClaim(t *testing.T) {
+	e, personal, hb := deliveryClaimWorld(t)
+	ctx := context.Background()
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := asPane(e, "block:me").ProposeAmendment(ctx, personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := asPane(e, "block:me").ApproveAmendment(ctx, personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
+		t.Fatal(err)
+	}
+	if d := deliveryOf(t, e); d == nil || d.ClaimState != store.DeliveryVoided || d.PubInFlight {
+		t.Fatalf("the claim after the amendment: %+v", d)
+	}
 }
 
 // A seat of one Hub claims no delivery of another Hub's Epic: the personal
@@ -207,5 +310,147 @@ func TestADeliveryClaimIsOfTheSeatsOwnHub(t *testing.T) {
 	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-2"}); err == nil {
 		t.Fatal("a seat claimed the delivery of an Epic of no Hub")
 	}
-	_ = time.Second
+}
+
+// deliveryBegin, deliveryDispatch, deliveryObserve, and deliveryReconcile
+// drive the publication of the held claim as the publishing adapter does.
+func deliveryBegin(t *testing.T, e Env, getenv func(string) string, opID string) DeliveryPublicationResult {
+	t.Helper()
+	res, err := asPane(e, "block:me").DeliveryBegin(context.Background(), getenv, DeliveryPublicationRequest{Session: "session:epic", OpID: opID})
+	if err != nil {
+		t.Fatalf("the publication intent: %v", err)
+	}
+	return res
+}
+
+func deliveryDispatch(t *testing.T, e Env, getenv func(string) string, opID string) (DeliveryPublicationResult, error) {
+	t.Helper()
+	return asPane(e, "block:me").DeliveryDispatch(context.Background(), getenv, DeliveryPublicationRequest{Session: "session:epic", OpID: opID})
+}
+
+func deliveryObserve(t *testing.T, e Env, getenv func(string) string, outcome string) (DeliveryPublicationResult, error) {
+	t.Helper()
+	return asPane(e, "block:me").DeliveryObserve(context.Background(), getenv, DeliveryObserveRequest{Session: "session:epic", Outcome: outcome, OpID: "op-1"})
+}
+
+// The durable pre-dispatch intent is revocable: an escalation that voids the
+// claim drops it in the same commit, and the reservation clears, so the
+// delivery is claimed again at the new epoch.
+func TestAPublicationIntentIsDroppedWhenTheClaimIsVoided(t *testing.T) {
+	e, personal, hb := deliveryClaimWorld(t)
+	at := e.Now().UTC()
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"}); err != nil {
+		t.Fatal(err)
+	}
+	res := deliveryBegin(t, e, personal, "op-1")
+	if !res.Changed || res.Attempt != store.AttemptIntent || !res.InFlight {
+		t.Fatalf("the intent: %+v", res)
+	}
+	// A second begin while the intent stands is refused, the same op id
+	// replays.
+	if _, err := asPane(e, "block:me").DeliveryBegin(context.Background(), personal, DeliveryPublicationRequest{Session: "session:epic", OpID: "op-2"}); codeOf(err) != fault.Conflict || reasonOf(err) != "attempt_in_flight" {
+		t.Fatalf("a second intent while one stands: %v", err)
+	}
+	appendOccurrence(t, e, "standstill:a", at.Add(time.Minute))
+	sweepEpic(t, e, at.Add(2*time.Minute))
+	d := deliveryOf(t, e)
+	if d == nil || d.ClaimState != store.DeliveryVoided || d.Attempt != store.AttemptNone || d.PubInFlight {
+		t.Fatalf("the record after the escalation dropped the intent: %+v", d)
+	}
+	res2, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(1), OpID: "op-2"})
+	if err != nil || res2.State != store.DeliveryHeld || res2.WorkEpoch != 1 {
+		t.Fatalf("the claim at the new epoch: %+v %v", res2, err)
+	}
+}
+
+// A dispatched attempt is never dropped locally: an escalation voids the
+// claim and the reservation stays up, no second claim is admitted before the
+// remote's authoritative outcome is recorded, and the fence is never
+// re-entered. A rejected attempt reconciles the reservation away; the claim
+// at the new epoch is then taken.
+func TestADispatchedAttemptKeepsTheReservationUntilTheRemoteAnswers(t *testing.T) {
+	e, personal, hb := deliveryClaimWorld(t)
+	at := e.Now().UTC()
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"}); err != nil {
+		t.Fatal(err)
+	}
+	// A fence with no intent is refused: the intent comes first.
+	if _, err := deliveryDispatch(t, e, personal, "op-1"); codeOf(err) != fault.Conflict || reasonOf(err) != "no_publication_intent" {
+		t.Fatalf("the fence with no intent: %v", err)
+	}
+	deliveryBegin(t, e, personal, "op-1")
+	res, err := deliveryDispatch(t, e, personal, "op-1")
+	if err != nil || res.Attempt != store.AttemptDispatched || res.RemoteOutcome != store.RemotePending {
+		t.Fatalf("the fence: %+v %v", res, err)
+	}
+	// One dispatch right per attempt.
+	if _, err := deliveryDispatch(t, e, personal, "op-1"); codeOf(err) != fault.Conflict || reasonOf(err) != "publication_unreconciled" {
+		t.Fatalf("a second fence: %v", err)
+	}
+	// The escalation voids the claim and keeps the reservation up.
+	appendOccurrence(t, e, "standstill:a", at.Add(time.Minute))
+	sweepEpic(t, e, at.Add(2*time.Minute))
+	d := deliveryOf(t, e)
+	if d == nil || d.ClaimState != store.DeliveryVoided || d.Attempt != store.AttemptDispatched || d.RemoteOutcome != store.RemotePending || !d.PubInFlight {
+		t.Fatalf("the record after the escalation: %+v", d)
+	}
+	// No replacement claim is admitted while the attempt is unresolved.
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(1), OpID: "op-2"}); codeOf(err) != fault.Conflict || reasonOf(err) != "publication_unreconciled" {
+		t.Fatalf("a claim over an unresolved attempt: %v", err)
+	}
+	// A local reconcile leaves the dispatched attempt alone.
+	rec, err := asPane(e, "block:me").DeliveryReconcile(context.Background(), personal, DeliveryPublicationRequest{Session: "session:epic", OpID: "op-1"})
+	if err != nil || rec.Changed || rec.Attempt != store.AttemptDispatched || !rec.InFlight {
+		t.Fatalf("a reconcile with an attempt dispatched: %+v %v", rec, err)
+	}
+	// The remote rejects: the attempt is not_landed, the reservation still
+	// stands until reconciled, and then the claim at the new epoch is taken.
+	obs, err := deliveryObserve(t, e, personal, store.RemoteRejected)
+	if err != nil || !obs.Changed || obs.Attempt != store.AttemptNotLanded || obs.RemoteOutcome != "" || !obs.InFlight {
+		t.Fatalf("the rejected observation: %+v %v", obs, err)
+	}
+	rec, err = asPane(e, "block:me").DeliveryReconcile(context.Background(), personal, DeliveryPublicationRequest{Session: "session:epic", OpID: "op-1"})
+	if err != nil || !rec.Changed || rec.InFlight || rec.Attempt != store.AttemptNotLanded {
+		t.Fatalf("the reconcile after the rejection: %+v %v", rec, err)
+	}
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(1), OpID: "op-2"}); err != nil {
+		t.Fatalf("the claim at the new epoch after the reconcile: %v", err)
+	}
+}
+
+// A landed delivery is recorded durably and never claimed or dispatched again,
+// whichever epoch it is presented in: the attempt slot clears and the
+// reservation drops, and a claim on the same identity is refused
+// delivery_landed.
+func TestALandedDeliveryIsNeverClaimedAgain(t *testing.T) {
+	e, personal, hb := deliveryClaimWorld(t)
+	at := e.Now().UTC()
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"}); err != nil {
+		t.Fatal(err)
+	}
+	deliveryBegin(t, e, personal, "op-1")
+	if _, err := deliveryDispatch(t, e, personal, "op-1"); err != nil {
+		t.Fatal(err)
+	}
+	obs, err := deliveryObserve(t, e, personal, store.RemoteAccepted)
+	if err != nil || !obs.Changed || obs.Attempt != store.AttemptLanded || obs.PubOutcome != store.PubOutcomeLanded || obs.State != store.DeliveryDone {
+		t.Fatalf("the accepted observation: %+v %v", obs, err)
+	}
+	d := deliveryOf(t, e)
+	if d == nil || d.Landed != (store.DeliveryKey{Revision: 1, Seq: hb.Seq, Digest: hb.Digest}) || d.PubOutcome != store.PubOutcomeLanded || d.ClaimState != store.DeliveryDone {
+		t.Fatalf("the landed record: %+v", d)
+	}
+	rec, err := asPane(e, "block:me").DeliveryReconcile(context.Background(), personal, DeliveryPublicationRequest{Session: "session:epic", OpID: "op-1"})
+	if err != nil || !rec.Changed || rec.Attempt != store.AttemptNone || rec.InFlight || rec.Landed.Seq != hb.Seq {
+		t.Fatalf("the reconcile of the landed attempt: %+v %v", rec, err)
+	}
+	// The same identity is never claimed again, in this epoch or a later one.
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-2"}); codeOf(err) != fault.Conflict || reasonOf(err) != "delivery_landed" {
+		t.Fatalf("a claim on the landed identity: %v", err)
+	}
+	appendOccurrence(t, e, "standstill:a", at.Add(time.Minute))
+	sweepEpic(t, e, at.Add(2*time.Minute))
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(1), OpID: "op-3"}); codeOf(err) != fault.Conflict || reasonOf(err) != "delivery_landed" {
+		t.Fatalf("a claim on the landed identity at a later epoch: %v", err)
+	}
 }

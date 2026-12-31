@@ -31,6 +31,7 @@ type EpicStateView struct {
 	OriginContract       string                  `json:"origin_contract,omitempty"`
 	OriginContractSHA256 string                  `json:"origin_contract_sha256,omitempty"`
 	GrantRevision        int                     `json:"grant_revision,omitempty"`
+	WorkEpoch            int64                   `json:"work_epoch,omitempty"`
 	Health               *store.SupervisorHealth `json:"health,omitempty"`
 	Progress             *store.EpicProgress     `json:"progress,omitempty"`
 	Observed             *store.ObservedProgress `json:"observed,omitempty"`
@@ -123,7 +124,7 @@ func (e Env) EpicStateOf(session string) (EpicStateView, error) {
 // epicStateView is st as the projection shows it.
 func (e Env) epicStateView(st store.EpicState) (EpicStateView, error) {
 	v := EpicStateView{Schema: st.Schema, SessionID: st.SessionID, StateSeq: st.StateSeq, UpdatedAt: st.UpdatedAt,
-		GrantRevision: st.GrantRevision, Health: st.Health, Progress: st.Progress, Observed: cachedObserved(st), Interventions: st.Interventions,
+		GrantRevision: st.GrantRevision, WorkEpoch: epicWorkEpoch(st), Health: st.Health, Progress: st.Progress, Observed: cachedObserved(st), Interventions: st.Interventions,
 		OriginContract: st.OriginContract, OriginContractSHA256: st.OriginContractSHA256, AsOf: e.Now().UTC()}
 	// The stop is orthogonal to the lifecycle and is the record's own field:
 	// the writers commit it with the revision and the change (projectStop),

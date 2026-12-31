@@ -3893,20 +3893,46 @@ for another, `no_hand_back` for none), the grant chain must hold (`no_grant`,
 `grant_chain_broken`), and the hand-back must have been verified against the
 grant's head (`stale_hand_back`, naming `head_revision` and
 `hand_back_revision`). An automated seat names the work epoch it claims
-under, the highest an escalation of the Epic reached (`work_epoch`): without
-it `work_epoch_required`, and an epoch an escalation since advanced is
-`stale_work_epoch`; the user's own shell may omit it and takes the epoch as
-it stands.
+under, the Epic's `work_epoch`: one monotonic token on the state record that
+every escalation of any of its occurrences advances in the commit that
+escalates it (the highest an occurrence reached, for a record an earlier
+version wrote), so a claim taken under the epoch before any escalation is
+`stale_work_epoch`, whichever occurrence escalated. Without an epoch the
+claim is `work_epoch_required`; the user's own shell may omit it and takes
+the epoch as it stands.
 
-While the claim stands the publication is in flight: a second claim is
+The delivery is one field of the Epic's state record (`store.DeliveryPublication`,
+committed under `epic-state.lock` with the Epic's other transitions), and it
+separates what may be revoked from what may not. The claim
+(`claim_state` held, voided, or done) freezes the grant head, the hand-back,
+the work epoch, and the ownership (`owner_rev`, `epic_seat`) it was taken
+under; a held claim that no longer names what stands is void, and the
+authority-revoking events — an escalation, an amendment, a new hand-back, a
+takeover, the close — void it in the same commit as the event. The
+publication attempt is separate: `intent` is the durable pre-dispatch intent
+(revocable — no external effect is possible from it, and it is dropped when
+the claim is voided), `dispatched` is the dispatch fence written before the
+publishing adapter makes its external call (one dispatch right per attempt:
+dispatched is reached from intent alone and never re-entered), and the
+remote's authoritative outcome (`accepted` or `rejected`, recorded whatever
+the claim's state, even after an escalation or a close won) moves it to
+`landed` or `not_landed`. While an attempt is unresolved (`intent` or
+`dispatched`) no claim is admitted (`publication_unreconciled`), and a
+dispatched attempt keeps the `publication_in_flight` reservation up across
+the claim's invalidation until its outcome is recorded. A landed delivery
+records its identity (revision, hand-back seq and digest) durably, and that
+identity is never claimed or dispatched again in any epoch
+(`delivery_landed`). Reconciliation clears the attempt slot and the
+reservation once nothing is in flight. The external call and its network
+I/O are the publishing adapter's alone.
+
+While a claim stands the publication is in flight: a second claim is
 `publication_in_flight`, naming the claim's `owner` and `op_id`, and the same
-request under the same `--op-id` replays. The claim records the hand-back, the
-grant head (revision and digest), and the seat that owned the Epic; it stands
-for those alone, so an amendment, a new hand-back, or a takeover of the Epic
-leaves it naming nothing, and the delivery is claimed again on what stands.
-`formal/epic-lifecycle` (`EpicLifecycleDelivery.cfg`, and its rework
-variant) checks the claim against the interleaved amend, hand-back, and
-close.
+request under the same `--op-id` replays. An amendment, a new hand-back, or a
+takeover of the Epic leaves it naming nothing, and the delivery is claimed
+again on what stands. `formal/epic-lifecycle` (`EpicLifecycleDelivery.cfg`,
+and its rework variant) checks the claim, the attempt, and the reservation
+against the interleaved amend, hand-back, escalation, and close.
 
 ### Closing an Epic
 

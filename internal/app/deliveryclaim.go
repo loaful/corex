@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"time"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
@@ -9,13 +11,31 @@ import (
 )
 
 // The delivery claim: one Control-Plane seat's claim on landing an Epic's
-// verified hand-back. Under LockEpicLifecycle the claim verifies the grant
-// chain and the hand-back it names — a closed or closing Epic is refused
-// before the hand-back is judged at all — requires the hand-back to have been
-// verified against the grant's head revision, and takes the Epic's
-// publication_in_flight mutex against a second claim. A claim that no longer
-// matches the Epic's hand-back, grant head, or owner stands for nothing: an
-// amendment, a new hand-back, or a takeover ends it.
+// verified hand-back, and the durable record of the publication it makes. The
+// claim is taken under LockEpicLifecycle (the Epic must be open, not closing,
+// the grant chain must hold, and the hand-back must be the published one
+// verified against the grant's head) and committed to the Epic's state record
+// with the Epic's other transitions (store.EpicState.Delivery), so an
+// escalation and a claim serialize in one transaction.
+//
+// The record separates what may be revoked from what may not:
+//
+//   - The claim (ClaimState held/voided/done) freezes the grant head, the
+//     hand-back, the work epoch, and the ownership (OwnerRev, EpicSeat) it was
+//     taken under. It is voided in the same commit as every authority-revoking
+//     event (an escalation, an amendment, a new hand-back, a takeover, the
+//     close), so no stale worker may publish.
+//   - The attempt separates the durable pre-dispatch intent (revocable: no
+//     external effect is possible from it) from the dispatch fence (written
+//     before the external call and never re-entered) and from the remote's
+//     authoritative outcome. An attempt already dispatched is reconciled,
+//     never dispatched again, and it keeps the publication_in_flight
+//     reservation up across the claim's invalidation until its outcome is
+//     recorded.
+//
+// The external call itself is the publishing adapter's: DeliveryDispatch only
+// writes the fence the adapter reads before it calls out, and DeliveryObserve
+// records the remote's answer.
 
 // DeliveryClaimRequest is what `corex epic delivery-claim` asks: the Epic, the
 // hand-back it lands, and, on an automated path, the work epoch the claim is
@@ -25,10 +45,10 @@ type DeliveryClaimRequest struct {
 	Hub            string
 	ExpectedSeq    int
 	ExpectedDigest string
-	// WorkEpoch is the work epoch the claim is taken under: the occurrence's
-	// as it stands (the highest of the Epic's). Required of a seat (an
-	// automated path); the user's own shell may omit it, and takes the epoch
-	// as it stands.
+	// WorkEpoch is the Epic's work epoch the claim is taken under: every
+	// escalation of any of its occurrences advances it. Required of a seat
+	// (an automated path); the user's own shell may omit it, and takes the
+	// epoch as it stands.
 	WorkEpoch *int64
 	OpID      string
 	DryRun    bool
@@ -36,25 +56,66 @@ type DeliveryClaimRequest struct {
 
 // DeliveryClaimResult is the claim taken.
 type DeliveryClaimResult struct {
-	SessionID      string    `json:"session_id"`
-	Seat           core.Seat `json:"seat,omitempty"`
-	Handle         string    `json:"handle,omitempty"`
-	State          string    `json:"state"`
-	WorkEpoch      int64     `json:"work_epoch"`
-	HandBackSeq    int       `json:"hand_back_seq"`
-	HandBackDigest string    `json:"hand_back_digest"`
-	GrantRevision  int       `json:"grant_revision"`
-	GrantSHA256    string    `json:"grant_sha256,omitempty"`
-	OpID           string    `json:"op_id,omitempty"`
-	Replayed       bool      `json:"replayed,omitempty"`
-	Changed        bool      `json:"changed"`
-	DryRun         bool      `json:"dry_run,omitempty"`
+	SessionID           string    `json:"session_id"`
+	Seat                core.Seat `json:"seat,omitempty"`
+	Handle              string    `json:"handle,omitempty"`
+	State               string    `json:"state"`
+	PublicationInFlight bool      `json:"publication_in_flight,omitempty"`
+	WorkEpoch           int64     `json:"work_epoch"`
+	HandBackSeq         int       `json:"hand_back_seq"`
+	HandBackDigest      string    `json:"hand_back_digest"`
+	GrantRevision       int       `json:"grant_revision"`
+	GrantSHA256         string    `json:"grant_sha256,omitempty"`
+	OpID                string    `json:"op_id,omitempty"`
+	Replayed            bool      `json:"replayed,omitempty"`
+	Changed             bool      `json:"changed"`
+	DryRun              bool      `json:"dry_run,omitempty"`
 }
 
-// deliveryEpoch is the Epic's work epoch: the highest an escalation reached
-// over its occurrences, 0 for an Epic none escalated.
-func deliveryEpoch(st store.EpicState) int64 {
-	var epoch int64
+// DeliveryPublicationRequest is what a publication transition asks of a held
+// claim: the Epic, the Hub of the seat, and the op id the request is named by.
+type DeliveryPublicationRequest struct {
+	Session string
+	Hub     string
+	OpID    string
+	DryRun  bool
+}
+
+// DeliveryObserveRequest records the remote's authoritative outcome of the
+// dispatched attempt: Outcome is "accepted" (the external effect happened) or
+// "rejected" (the remote answered that it did not and cannot apply).
+type DeliveryObserveRequest struct {
+	Session string
+	Hub     string
+	Outcome string
+	OpID    string
+	DryRun  bool
+}
+
+// DeliveryPublicationResult is the record of the Epic's delivery as the
+// transition left it.
+type DeliveryPublicationResult struct {
+	SessionID     string            `json:"session_id"`
+	State         string            `json:"state,omitempty"`
+	Attempt       string            `json:"attempt,omitempty"`
+	RemoteOutcome string            `json:"remote_outcome,omitempty"`
+	InFlight      bool              `json:"publication_in_flight,omitempty"`
+	WorkEpoch     int64             `json:"work_epoch"`
+	Claim         store.DeliveryKey `json:"claim,omitempty"`
+	Landed        store.DeliveryKey `json:"landed,omitempty"`
+	PubOutcome    string            `json:"pub_outcome,omitempty"`
+	OpID          string            `json:"op_id,omitempty"`
+	Replayed      bool              `json:"replayed,omitempty"`
+	Changed       bool              `json:"changed"`
+	DryRun        bool              `json:"dry_run,omitempty"`
+}
+
+// epicWorkEpoch is the Epic's work epoch: the highest an escalation of any of
+// its occurrences reached. The record's own field is the monotonic one; the
+// occurrences' own epochs are read too so a record an earlier version wrote
+// (per-occurrence epochs only) is never behind them.
+func epicWorkEpoch(st store.EpicState) int64 {
+	epoch := st.WorkEpoch
 	for _, x := range st.Interventions {
 		if x.WorkEpoch > epoch {
 			epoch = x.WorkEpoch
@@ -76,20 +137,146 @@ func epicOwnerSeat(lc store.EpicLifecycle) core.Seat {
 	return ""
 }
 
-// deliveryClaimStands reports whether the claim c still names the Epic's
-// hand-back, grant head, and owner as they stand: an amendment, a new
-// hand-back, or a takeover of the Epic leaves it naming none of them.
-func deliveryClaimStands(c store.DeliveryClaim, hb store.HandBack, head store.RevisionLink, owner core.Seat) bool {
-	return c.HandBackSeq == hb.Seq && c.HandBackDigest == hb.Digest && c.GrantRevision == head.Revision &&
-		c.GrantSHA256 == head.SHA256 && c.EpicSeat == string(owner)
+// deliveryClaimStands reports whether the held claim of d still names the
+// delivery key, hand-back, and ownership as they stand: an amendment, a new
+// hand-back, a takeover, or an escalation leaves it naming none of them.
+func deliveryClaimStands(d store.DeliveryPublication, key store.DeliveryKey, hb store.HandBack, owner core.Seat, ownerRev int64) bool {
+	return d.Claim.Same(key) && d.Claim.Seq == hb.Seq && d.Claim.Digest == hb.Digest &&
+		d.OwnerRev == ownerRev && d.EpicSeat == string(owner)
+}
+
+// voidDeliveryClaim voids a held claim: what it froze moved on (an escalation,
+// an amendment, a new hand-back, a takeover, or the close). The attempt is
+// left as it stands — a dispatched one keeps the reservation until its
+// outcome is recorded — and the publication is reconciled around it.
+func voidDeliveryClaim(st *store.EpicState) {
+	if st.Delivery != nil && st.Delivery.Held() {
+		st.Delivery.ClaimState = store.DeliveryVoided
+	}
+	reconcilePublication(st)
+}
+
+// voidStaleDelivery voids a held delivery claim the lifecycle lc left behind:
+// the Epic closed, its hand-back is no longer the one the claim names, or it
+// changed hands (the claim names the owner and its revision as they stood).
+func voidStaleDelivery(st *store.EpicState, lc store.EpicLifecycle) {
+	d := st.Delivery
+	if d == nil || !d.Held() {
+		return
+	}
+	latest, hasLatest := lc.LatestHandBack()
+	if lc.State == store.EpicClosed || !hasLatest || latest.Seq != d.Claim.Seq || latest.Digest != d.Claim.Digest ||
+		lc.OwnerRev != d.OwnerRev || epicOwnerSeat(lc) != core.Seat(d.EpicSeat) {
+		voidDeliveryClaim(st)
+	}
+}
+
+// reconcilePublication applies the reconciliation transitions of the delivery
+// record (the model's ReconcileLanding, ReconcileIntent, and
+// ReconcilePublication): a landed attempt is durably recorded and its attempt
+// slot cleared; an intent whose claim is no longer held is dropped (no
+// external effect was possible from it); and the publication_in_flight
+// reservation clears once the claim is voided or done and no attempt is in
+// flight. A dispatched attempt is never reconciled locally: only the remote's
+// authoritative outcome moves it. It reports whether it changed anything.
+func reconcilePublication(st *store.EpicState) bool {
+	d := st.Delivery
+	if d == nil {
+		return false
+	}
+	changed := false
+	if d.Attempt == store.AttemptLanded {
+		d.Attempt, d.AttemptKey = store.AttemptNone, store.DeliveryKey{}
+		d.PubInFlight = false
+		changed = true
+	}
+	if d.Attempt == store.AttemptIntent && !d.Held() {
+		d.Attempt, d.AttemptKey = store.AttemptNone, store.DeliveryKey{}
+		changed = true
+	}
+	if d.PubInFlight && d.ClaimState != store.DeliveryHeld && (d.Attempt == store.AttemptNone || d.Attempt == store.AttemptNotLanded) {
+		d.PubInFlight = false
+		changed = true
+	}
+	return changed
+}
+
+// deliveryNeedsReconcile reports whether reconcilePublication would change d.
+func deliveryNeedsReconcile(d *store.DeliveryPublication) bool {
+	if d == nil {
+		return false
+	}
+	if d.Attempt == store.AttemptLanded {
+		return true
+	}
+	if d.Attempt == store.AttemptIntent && !d.Held() {
+		return true
+	}
+	return d.PubInFlight && d.ClaimState != store.DeliveryHeld && (d.Attempt == store.AttemptNone || d.Attempt == store.AttemptNotLanded)
+}
+
+// deliveryTarget is what every publication transition checks of the Epic
+// under LockEpicLifecycle: the Epic is open and not closing (before anything
+// of the hand-back is judged), the seat speaks for the Hub of its own, the
+// grant chain holds, and the hand-back is the published one verified against
+// the grant's head.
+func (e Env) deliveryTarget(ctx context.Context, op Operator, session, hub string) (lc store.EpicLifecycle, hb store.HandBack, head store.RevisionLink, err error) {
+	lc, hasLC, err := e.Store.EpicLifecycle(session)
+	if err != nil {
+		return lc, hb, head, err
+	}
+	if !hasLC {
+		return lc, hb, head, refusal(fault.NotFound, "no_epic", "%s is no Epic corex knows: it has no lifecycle", session).With("kind", "session")
+	}
+	// A seat of a Hub claims the delivery of its own Hub's Epics alone: the
+	// Epic's lifecycle names the Hub the seat speaks for. (A channel seat's
+	// target is checked by authorizeEpic the same way; a pane personal
+	// agent's link checks are this command's own.)
+	if dir, ok := op.seatHub(); ok && (lc.Hub == "" || !sameHubDir(lc.Hub.Dir(), dir)) {
+		return lc, hb, head, refusal(fault.PermissionDenied, "refused", "%s speaks for the Hub %s, and %s is no Epic of it", op.Seat(), dir, session)
+	}
+	if lc.State == store.EpicClosed {
+		return lc, hb, head, refusal(fault.Conflict, "epic_closed", "%s is closed: there is nothing to deliver", session)
+	}
+	if _, closing, err := e.Store.ClosingOf(session); err != nil {
+		return lc, hb, head, err
+	} else if closing {
+		return lc, hb, head, refusal(fault.Conflict, "epic_closing", "%s is closing: its delivery is no longer claimed, only finished", session)
+	}
+	chain, hasChain, err := e.Store.GrantChain(session)
+	if err != nil {
+		return lc, hb, head, err
+	}
+	if !hasChain {
+		return lc, hb, head, refusal(fault.FailedPrecondition, "no_grant", "%s has no grant: there is no revision its hand-back was verified against", session)
+	}
+	if !chain.OK {
+		return lc, hb, head, refusal(fault.Conflict, "grant_chain_broken", "the grant chain of %s does not hold: the delivery is not claimed on it", session)
+	}
+	head = chain.Head()
+	hb, hasHB, err := e.Store.HandBack(session)
+	if err != nil {
+		return lc, hb, head, err
+	}
+	if !hasHB {
+		return lc, hb, head, refusal(fault.Conflict, "no_hand_back", "%s has no hand-back to deliver", session)
+	}
+	if rev := hb.DeclaredRevision(); rev != head.Revision {
+		return lc, hb, head, refusal(fault.Conflict, "stale_hand_back", "the Epic's hand-back was verified against grant r%d, and the grant's head is r%d: the lead verifies DONE WHEN under r%d and hands back again", rev, head.Revision, head.Revision).
+			With("head_revision", head.Revision).With("hand_back_revision", rev).With("hand_back_seq", hb.Seq)
+	}
+	return lc, hb, head, nil
 }
 
 // DeliveryClaim claims the delivery of an Epic's verified hand-back: a
 // Control-Plane seat's alone, under LockEpicLifecycle. The Epic must be open
 // (not closed, not closing), the grant chain must hold, the hand-back must be
 // the published one, verified against the grant's head revision, and the work
-// epoch the claim is taken under must still be the Epic's. While the claim
-// stands the publication is in flight: a second claim is refused
+// epoch the claim is taken under must still be the Epic's. A held claim that
+// no longer names what stands is void first; a delivery identity that already
+// landed is never claimed again; and while any attempt is unresolved
+// (intent or dispatched) no claim is admitted. The claim takes the
+// publication_in_flight reservation: a second claim is refused
 // publication_in_flight, and the same request again (same op id) is replayed.
 func (e Env) DeliveryClaim(ctx context.Context, getenv func(string) string, r DeliveryClaimRequest) (DeliveryClaimResult, error) {
 	op, err := e.ResolveOperator(getenv)
@@ -108,61 +295,18 @@ func (e Env) DeliveryClaim(ctx context.Context, getenv func(string) string, r De
 		return res, err
 	}
 	defer unlock()
-	lc, hasLC, err := e.Store.EpicLifecycle(r.Session)
+	lc, hb, head, err := e.deliveryTarget(ctx, op, r.Session, r.Hub)
 	if err != nil {
 		return res, err
-	}
-	if !hasLC {
-		return res, refusal(fault.NotFound, "no_epic", "%s is no Epic corex knows: it has no lifecycle", r.Session).With("kind", "session")
-	}
-	// A seat of a Hub claims the delivery of its own Hub's Epics alone: the
-	// Epic's lifecycle names the Hub the seat speaks for. (A channel seat's
-	// target is checked by authorizeEpic the same way; a pane personal
-	// agent's link checks are this command's own.)
-	if dir, ok := op.seatHub(); ok && (lc.Hub == "" || !sameHubDir(lc.Hub.Dir(), dir)) {
-		return res, refusal(fault.PermissionDenied, "refused", "%s speaks for the Hub %s, and %s is no Epic of it", op.Seat(), dir, r.Session)
-	}
-	if lc.State == store.EpicClosed {
-		return res, refusal(fault.Conflict, "epic_closed", "%s is closed: there is nothing to deliver", r.Session)
-	}
-	if _, closing, err := e.Store.ClosingOf(r.Session); err != nil {
-		return res, err
-	} else if closing {
-		return res, refusal(fault.Conflict, "epic_closing", "%s is closing: its delivery is no longer claimed, only finished", r.Session)
 	}
 	if err := e.refuseStaleHandBack(r.Session, HandBackPin{Seq: r.ExpectedSeq, Digest: r.ExpectedDigest}); err != nil {
 		return res, err
 	}
-	chain, hasChain, err := e.Store.GrantChain(r.Session)
+	st0, _, err := e.Store.EpicStateOf(r.Session)
 	if err != nil {
 		return res, err
 	}
-	if !hasChain {
-		return res, refusal(fault.FailedPrecondition, "no_grant", "%s has no grant: there is no revision its hand-back was verified against", r.Session)
-	}
-	if !chain.OK {
-		return res, refusal(fault.Conflict, "grant_chain_broken", "the grant chain of %s does not hold: the delivery is not claimed on it", r.Session)
-	}
-	head := chain.Head()
-	hb, hasHB, err := e.Store.HandBack(r.Session)
-	if err != nil {
-		return res, err
-	}
-	if !hasHB {
-		return res, refusal(fault.Conflict, "no_hand_back", "%s has no hand-back to deliver", r.Session)
-	}
-	if rev := hb.DeclaredRevision(); rev != head.Revision {
-		return res, refusal(fault.Conflict, "stale_hand_back", "the Epic's hand-back was verified against grant r%d, and the grant's head is r%d: the lead verifies DONE WHEN under r%d and hands back again", rev, head.Revision, head.Revision).
-			With("head_revision", head.Revision).With("hand_back_revision", rev).With("hand_back_seq", hb.Seq)
-	}
-	st, ok, err := e.Store.EpicStateOf(r.Session)
-	if err != nil {
-		return res, err
-	}
-	epoch := int64(0)
-	if ok {
-		epoch = deliveryEpoch(st)
-	}
+	epoch := epicWorkEpoch(st0)
 	res.HandBackSeq, res.HandBackDigest, res.GrantRevision, res.GrantSHA256, res.OpID = hb.Seq, hb.Digest, head.Revision, head.SHA256, r.OpID
 	res.Handle = string(op.By())
 	if r.WorkEpoch == nil {
@@ -175,29 +319,377 @@ func (e Env) DeliveryClaim(ctx context.Context, getenv func(string) string, r De
 			With("work_epoch", epoch).With("claimed_epoch", *r.WorkEpoch)
 	}
 	res.WorkEpoch = epoch
+	key := store.DeliveryKey{Revision: head.Revision, Seq: hb.Seq, Digest: hb.Digest, Epoch: epoch}
 	owner := epicOwnerSeat(lc)
-	cur, has, err := e.Store.DeliveryClaim(r.Session)
+	now := e.Now().UTC()
+	apply := func(st *store.EpicState) error {
+		if got := epicWorkEpoch(*st); got != epoch {
+			return refusal(fault.Conflict, "stale_work_epoch", "%s is at work epoch %d, and the claim was taken at %d: an escalation since has the occurrence", r.Session, got, epoch).
+				With("work_epoch", got).With("claimed_epoch", epoch)
+		}
+		if d := st.Delivery; d != nil && d.Held() && !deliveryClaimStands(*d, key, hb, owner, lc.OwnerRev) {
+			d.ClaimState = store.DeliveryVoided
+		}
+		reconcilePublication(st)
+		d := st.Delivery
+		if d != nil && d.PubOutcome == store.PubOutcomeLanded && d.Landed.SameDelivery(key) {
+			return refusal(fault.Conflict, "delivery_landed", "the delivery of %s (hand-back %d, grant r%d) already landed: it is never claimed again", r.Session, key.Seq, key.Revision).
+				With("hand_back_seq", key.Seq).With("grant_revision", key.Revision).With("landed_digest", key.Digest)
+		}
+		if d != nil && (d.Attempt == store.AttemptIntent || d.Attempt == store.AttemptDispatched) {
+			return refusal(fault.Conflict, "publication_unreconciled", "an attempt of %s's delivery is unresolved (%s): it is reconciled against the remote before any claim is taken", r.Session, d.Attempt).
+				With("attempt", d.Attempt).With("remote_outcome", d.RemoteOutcome).With("op_id", d.OpID)
+		}
+		if d != nil && d.Held() {
+			if d.OpID != "" && d.OpID == r.OpID && d.Claim.Epoch == epoch {
+				res.State, res.PublicationInFlight, res.Replayed = store.DeliveryHeld, d.PubInFlight, true
+				return nil
+			}
+			return refusal(fault.Conflict, "publication_in_flight", "the delivery of %s is in flight: %s claimed it (publication_in_flight)", r.Session, d.Seat).
+				With("owner", d.Seat).With("op_id", d.OpID)
+		}
+		if r.DryRun {
+			res.State, res.PublicationInFlight = store.DeliveryHeld, true
+			return nil
+		}
+		next := store.DeliveryPublication{}
+		if d != nil {
+			next = *d
+		}
+		at := now
+		next.ClaimState, next.Claim, next.Seat, next.Handle, next.OpID = store.DeliveryHeld, key, string(op.Seat()), op.By(), r.OpID
+		next.OwnerRev, next.EpicSeat, next.ClaimedAt = lc.OwnerRev, string(owner), &at
+		next.Attempt, next.AttemptKey, next.RemoteOutcome = store.AttemptNone, key, ""
+		next.PubInFlight = true
+		st.Delivery = &next
+		res.State, res.PublicationInFlight, res.Changed = store.DeliveryHeld, true, true
+		return nil
+	}
+	if r.DryRun {
+		st, err := cloneEpicState(st0)
+		if err != nil {
+			return res, err
+		}
+		if err := apply(&st); err != nil {
+			return res, err
+		}
+		return res, nil
+	}
+	if _, err := e.Store.CommitEpicState(ctx, r.Session, now, apply); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+// cloneEpicState is st as an independent copy: a dry run applies the
+// transitions to a copy and writes nothing.
+func cloneEpicState(st store.EpicState) (store.EpicState, error) {
+	b, err := json.Marshal(st)
+	if err != nil {
+		return st, err
+	}
+	var out store.EpicState
+	if err := json.Unmarshal(b, &out); err != nil {
+		return st, err
+	}
+	return out, nil
+}
+
+// deliveryOp resolves the seat and checks its authority over the Epic, the
+// way DeliveryClaim does.
+func (e Env) deliveryOp(getenv func(string) string, session, hub string, cap Cap) (Operator, error) {
+	op, err := e.ResolveOperator(getenv)
+	if err != nil {
+		return op, err
+	}
+	if _, err := e.authorizeHub(op, cap, hub); err != nil {
+		return op, err
+	}
+	if err := e.authorizeEpic(op, cap, session); err != nil {
+		return op, err
+	}
+	return op, nil
+}
+
+// publicationResult is st's delivery record as the transitions report it.
+func publicationResult(session string, st store.EpicState, opID string, dryRun bool) DeliveryPublicationResult {
+	res := DeliveryPublicationResult{SessionID: session, WorkEpoch: epicWorkEpoch(st), OpID: opID, DryRun: dryRun}
+	if d := st.Delivery; d != nil {
+		res.State, res.Attempt, res.RemoteOutcome, res.InFlight = d.ClaimState, d.Attempt, d.RemoteOutcome, d.PubInFlight
+		res.Claim, res.Landed, res.PubOutcome = d.Claim, d.Landed, d.PubOutcome
+	}
+	return res
+}
+
+// heldClaim is the delivery record of st when a claim is held and still names
+// the delivery key, hand-back, and ownership as they stand; a held claim that
+// no longer does is voided first. It returns the record and whether a claim
+// stands.
+func heldClaim(st *store.EpicState, key store.DeliveryKey, hb store.HandBack, owner core.Seat, ownerRev int64) (*store.DeliveryPublication, bool) {
+	if d := st.Delivery; d != nil && d.Held() && !deliveryClaimStands(*d, key, hb, owner, ownerRev) {
+		voidDeliveryClaim(st)
+	}
+	reconcilePublication(st)
+	d := st.Delivery
+	if d == nil || !d.Held() {
+		return d, false
+	}
+	return d, true
+}
+
+// DeliveryBegin writes the durable pre-dispatch intent of the held claim's
+// publication (the model's BeginPublication), under LockEpicLifecycle: no
+// external effect is possible from it, so it is revocable — a claim voided
+// while the intent stands drops it in the same commit.
+func (e Env) DeliveryBegin(ctx context.Context, getenv func(string) string, r DeliveryPublicationRequest) (DeliveryPublicationResult, error) {
+	op, err := e.deliveryOp(getenv, r.Session, r.Hub, CapDeliveryClaim)
+	if err != nil {
+		return DeliveryPublicationResult{}, err
+	}
+	res := DeliveryPublicationResult{SessionID: r.Session, OpID: r.OpID, DryRun: r.DryRun}
+	unlock, err := e.Store.LockEpicLifecycle(ctx)
 	if err != nil {
 		return res, err
 	}
-	if has && deliveryClaimStands(cur, hb, head, owner) {
-		if cur.OpID != "" && cur.OpID == r.OpID && cur.WorkEpoch == epoch {
-			res.State, res.Seat, res.Handle, res.Replayed = cur.State, core.Seat(cur.Seat), string(cur.Handle), true
-			return res, nil
-		}
-		return res, refusal(fault.Conflict, "publication_in_flight", "the delivery of %s is in flight: %s claimed it (publication_in_flight)", r.Session, cur.Seat).
-			With("owner", cur.Seat).With("op_id", cur.OpID)
-	}
-	if r.DryRun {
-		res.State = store.DeliveryInFlight
-		return res, nil
-	}
-	c := store.DeliveryClaim{SessionID: r.Session, Seat: string(op.Seat()), EpicSeat: string(owner), Handle: op.By(), OpID: r.OpID, WorkEpoch: epoch,
-		HandBackSeq: hb.Seq, HandBackDigest: hb.Digest, GrantRevision: head.Revision, GrantSHA256: head.SHA256,
-		State: store.DeliveryInFlight, At: e.Now().UTC()}
-	if err := e.Store.PutDeliveryClaim(c); err != nil {
+	defer unlock()
+	lc, hb, head, err := e.deliveryTarget(ctx, op, r.Session, r.Hub)
+	if err != nil {
 		return res, err
 	}
-	res.State, res.Changed = store.DeliveryInFlight, true
-	return res, nil
+	st0, _, err := e.Store.EpicStateOf(r.Session)
+	if err != nil {
+		return res, err
+	}
+	key := store.DeliveryKey{Revision: head.Revision, Seq: hb.Seq, Digest: hb.Digest, Epoch: epicWorkEpoch(st0)}
+	owner := epicOwnerSeat(lc)
+	now := e.Now().UTC()
+	apply := func(st *store.EpicState) error {
+		d, ok := heldClaim(st, key, hb, owner, lc.OwnerRev)
+		if !ok {
+			return refusal(fault.Conflict, "no_delivery_claim", "%s has no delivery claim held for hand-back %d at grant r%d: the claim comes first (epic delivery-claim)", r.Session, key.Seq, key.Revision).
+				With("hand_back_seq", key.Seq).With("grant_revision", key.Revision)
+		}
+		switch d.Attempt {
+		case store.AttemptNone, store.AttemptNotLanded:
+		case store.AttemptIntent:
+			if d.OpID == r.OpID && r.OpID != "" {
+				res.Replayed = true
+				return nil
+			}
+			return refusal(fault.Conflict, "attempt_in_flight", "the publication intent of %s is already written: it is dispatched, or dropped when the claim is voided", r.Session).
+				With("op_id", d.OpID)
+		case store.AttemptDispatched:
+			return refusal(fault.Conflict, "publication_unreconciled", "the publication of %s was dispatched and its outcome is not recorded: it is reconciled against the remote", r.Session).
+				With("remote_outcome", d.RemoteOutcome).With("op_id", d.OpID)
+		}
+		if r.DryRun {
+			return nil
+		}
+		d.Attempt = store.AttemptIntent
+		res.Changed = true
+		return nil
+	}
+	if err := e.deliveryTransition(ctx, r.Session, now, st0, r.DryRun, apply); err != nil {
+		return res, err
+	}
+	return e.publicationAfter(ctx, r.Session, res, r.DryRun)
+}
+
+// DeliveryDispatch writes the durable dispatch fence of the held claim's
+// intent (the model's DispatchFence), under LockEpicLifecycle, before the
+// publishing adapter makes the external call: the attempt becomes dispatched
+// with the remote's outcome pending. One dispatch right per attempt:
+// dispatched is reached from intent alone and is never re-entered, and the
+// fence is written only while the claim is still live at the current head,
+// the current work epoch, and the fresh published hand-back, with no close
+// fence.
+func (e Env) DeliveryDispatch(ctx context.Context, getenv func(string) string, r DeliveryPublicationRequest) (DeliveryPublicationResult, error) {
+	op, err := e.deliveryOp(getenv, r.Session, r.Hub, CapDeliveryClaim)
+	if err != nil {
+		return DeliveryPublicationResult{}, err
+	}
+	res := DeliveryPublicationResult{SessionID: r.Session, OpID: r.OpID, DryRun: r.DryRun}
+	unlock, err := e.Store.LockEpicLifecycle(ctx)
+	if err != nil {
+		return res, err
+	}
+	defer unlock()
+	lc, hb, head, err := e.deliveryTarget(ctx, op, r.Session, r.Hub)
+	if err != nil {
+		return res, err
+	}
+	st0, _, err := e.Store.EpicStateOf(r.Session)
+	if err != nil {
+		return res, err
+	}
+	key := store.DeliveryKey{Revision: head.Revision, Seq: hb.Seq, Digest: hb.Digest, Epoch: epicWorkEpoch(st0)}
+	owner := epicOwnerSeat(lc)
+	// The hand-back the claim froze is checked as the close checks it: the
+	// published one, not reworked, at the grant's head.
+	if err := e.refuseStaleHandBack(r.Session, HandBackPin{Seq: key.Seq, Digest: key.Digest}); err != nil {
+		return res, err
+	}
+	now := e.Now().UTC()
+	apply := func(st *store.EpicState) error {
+		d, ok := heldClaim(st, key, hb, owner, lc.OwnerRev)
+		if !ok {
+			return refusal(fault.Conflict, "no_delivery_claim", "%s has no delivery claim held for hand-back %d at grant r%d: the fence is written for a held claim alone", r.Session, key.Seq, key.Revision).
+				With("hand_back_seq", key.Seq).With("grant_revision", key.Revision)
+		}
+		switch d.Attempt {
+		case store.AttemptIntent:
+		case store.AttemptDispatched:
+			return refusal(fault.Conflict, "publication_unreconciled", "the publication of %s was already dispatched: one dispatch right per attempt, and its outcome is reconciled against the remote", r.Session).
+				With("remote_outcome", d.RemoteOutcome).With("op_id", d.OpID)
+		default:
+			return refusal(fault.Conflict, "no_publication_intent", "%s has no publication intent to dispatch (attempt %q): the intent is written first (delivery begin)", r.Session, d.Attempt).
+				With("attempt", d.Attempt)
+		}
+		if r.DryRun {
+			return nil
+		}
+		d.Attempt, d.RemoteOutcome = store.AttemptDispatched, store.RemotePending
+		res.Changed = true
+		return nil
+	}
+	if err := e.deliveryTransition(ctx, r.Session, now, st0, r.DryRun, apply); err != nil {
+		return res, err
+	}
+	return e.publicationAfter(ctx, r.Session, res, r.DryRun)
+}
+
+// DeliveryObserve records the remote's authoritative outcome of the
+// dispatched attempt: accepted (the external effect happened) or rejected
+// (the remote answered that it did not and cannot apply). It is recorded
+// whatever the claim's state — the outcome may arrive after an escalation or
+// a close won, and after the local record of the dispatch was lost — and it
+// moves the attempt to landed or not_landed: a landed observation records the
+// delivery identity durably (Landed), which is never claimed or dispatched
+// again in any epoch.
+func (e Env) DeliveryObserve(ctx context.Context, getenv func(string) string, r DeliveryObserveRequest) (DeliveryPublicationResult, error) {
+	if _, err := e.deliveryOp(getenv, r.Session, r.Hub, CapDeliveryClaim); err != nil {
+		return DeliveryPublicationResult{}, err
+	}
+	res := DeliveryPublicationResult{SessionID: r.Session, OpID: r.OpID, DryRun: r.DryRun}
+	if r.Outcome != store.RemoteAccepted && r.Outcome != store.RemoteRejected {
+		return res, refusal(fault.InvalidInput, "bad_outcome", "the remote's outcome is accepted or rejected, not %q", r.Outcome)
+	}
+	st0, _, err := e.Store.EpicStateOf(r.Session)
+	if err != nil {
+		return res, err
+	}
+	now := e.Now().UTC()
+	apply := func(st *store.EpicState) error {
+		d := st.Delivery
+		if d == nil {
+			return refusal(fault.Conflict, "no_dispatched_attempt", "%s has no publication attempt to observe", r.Session)
+		}
+		switch d.Attempt {
+		case store.AttemptDispatched:
+		case store.AttemptLanded:
+			if r.Outcome == store.RemoteAccepted {
+				res.Replayed = true
+				return nil
+			}
+			return refusal(fault.Conflict, "remote_outcome_conflict", "the delivery of %s is recorded landed; the remote rejected it", r.Session)
+		case store.AttemptNotLanded:
+			if r.Outcome == store.RemoteRejected {
+				res.Replayed = true
+				return nil
+			}
+			return refusal(fault.Conflict, "remote_outcome_conflict", "the delivery of %s is recorded not landed; the remote accepted it", r.Session)
+		default:
+			return refusal(fault.Conflict, "no_dispatched_attempt", "%s has no dispatched publication attempt (attempt %q): its outcome is the remote's alone to give", r.Session, d.Attempt).
+				With("attempt", d.Attempt)
+		}
+		if d.RemoteOutcome != store.RemotePending {
+			if d.RemoteOutcome == r.Outcome {
+				res.Replayed = true
+				return nil
+			}
+			return refusal(fault.Conflict, "remote_outcome_conflict", "the remote's outcome of %s is recorded %q, not %q", r.Session, d.RemoteOutcome, r.Outcome).
+				With("remote_outcome", d.RemoteOutcome)
+		}
+		if r.DryRun {
+			return nil
+		}
+		d.RemoteOutcome = r.Outcome
+		switch r.Outcome {
+		case store.RemoteAccepted:
+			d.Attempt, d.RemoteOutcome = store.AttemptLanded, ""
+			d.PubOutcome = store.PubOutcomeLanded
+			d.Landed = d.Claim
+			if d.ClaimState == store.DeliveryHeld {
+				d.ClaimState = store.DeliveryDone
+			}
+		case store.RemoteRejected:
+			d.Attempt, d.RemoteOutcome = store.AttemptNotLanded, ""
+		}
+		res.Changed = true
+		return nil
+	}
+	if err := e.deliveryTransition(ctx, r.Session, now, st0, r.DryRun, apply); err != nil {
+		return res, err
+	}
+	return e.publicationAfter(ctx, r.Session, res, r.DryRun)
+}
+
+// DeliveryReconcile applies the delivery record's reconciliation transitions
+// under the Epic's state lock: a landed attempt is durably recorded and its
+// slot cleared, an intent whose claim is no longer held is dropped, and the
+// publication_in_flight reservation clears once the claim is voided or done
+// and no attempt is in flight. A dispatched attempt is left for its remote
+// outcome.
+func (e Env) DeliveryReconcile(ctx context.Context, getenv func(string) string, r DeliveryPublicationRequest) (DeliveryPublicationResult, error) {
+	if _, err := e.deliveryOp(getenv, r.Session, r.Hub, CapDeliveryClaim); err != nil {
+		return DeliveryPublicationResult{}, err
+	}
+	res := DeliveryPublicationResult{SessionID: r.Session, OpID: r.OpID, DryRun: r.DryRun}
+	st0, _, err := e.Store.EpicStateOf(r.Session)
+	if err != nil {
+		return res, err
+	}
+	now := e.Now().UTC()
+	apply := func(st *store.EpicState) error {
+		if reconcilePublication(st) {
+			res.Changed = true
+		}
+		return nil
+	}
+	if err := e.deliveryTransition(ctx, r.Session, now, st0, r.DryRun, apply); err != nil {
+		return res, err
+	}
+	return e.publicationAfter(ctx, r.Session, res, r.DryRun)
+}
+
+// deliveryTransition runs apply in the Epic's state commit (or, for a dry
+// run, on a copy of the record read before).
+func (e Env) deliveryTransition(ctx context.Context, session string, at time.Time, st0 store.EpicState, dryRun bool, apply func(*store.EpicState) error) error {
+	if !dryRun {
+		_, err := e.Store.CommitEpicState(ctx, session, at, apply)
+		return err
+	}
+	st, err := cloneEpicState(st0)
+	if err != nil {
+		return err
+	}
+	return apply(&st)
+}
+
+// publicationAfter fills res from the record as it stands after the
+// transition.
+func (e Env) publicationAfter(ctx context.Context, session string, res DeliveryPublicationResult, dryRun bool) (DeliveryPublicationResult, error) {
+	if dryRun {
+		return res, nil
+	}
+	st, ok, err := e.Store.EpicStateOf(session)
+	if err != nil {
+		return res, err
+	}
+	if !ok {
+		return res, nil
+	}
+	after := publicationResult(session, st, res.OpID, res.DryRun)
+	after.Replayed, after.Changed = res.Replayed, res.Changed
+	return after, nil
 }
