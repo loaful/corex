@@ -19,6 +19,10 @@ spec="$script_dir/HubBell.tla"
 plan=(
 	"hub-bell|HubBell.cfg|pass"
 	"hub-bell-project|HubBellProject.cfg|pass"
+	"hub-bell-liveness-crash|HubBellLivenessCrash.cfg|pass"
+	"hub-bell-liveness-notice|HubBellLivenessNotice.cfg|pass"
+	"hub-bell-project-liveness-crash|HubBellProjectLivenessCrash.cfg|pass"
+	"hub-bell-project-liveness-notice|HubBellProjectLivenessNotice.cfg|pass"
 	"hub-bell-two-entries|HubBellTwoEntries.cfg|pass"
 	"no-notice-control|HubBellNoNotice.cfg|violation|HeardOrShown"
 	"closed-silent-control|HubBellClosedSilent.cfg|violation|HeardOrShown"
@@ -36,14 +40,17 @@ n=${#plan[@]}
 # small and share what is left.
 workers_big=$((TLC_CPUS / 3))
 [ "$workers_big" -lt 1 ] && workers_big=1
-max=3
+# Eight configurations run at once: the two full-bounds invariant searches at
+# workers_big each, and the four liveness checks at one worker each (TLC
+# checks liveness on one thread, so extra workers only add idle JVMs).
+max=6
 
 jobs=()
 ids=()
 for i in "${!plan[@]}"; do
 	IFS='|' read -r label cfg _ <<<"${plan[$i]}"
 	case "$label" in
-	hub-bell | hub-bell-project | hub-bell-two-entries) w="$workers_big" ;;
+	hub-bell | hub-bell-project) w="$workers_big" ;;
 	*) w=1 ;;
 	esac
 	tlc_job "$label" "$spec" "$script_dir/$cfg" "$w" 600
