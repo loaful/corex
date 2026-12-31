@@ -237,27 +237,35 @@ func (e Env) putOrigin(o opener, session string) error {
 }
 
 // openHubDir is the Hub directory op links an Epic to: a personal agent's
-// session's Hub, which --hub may name and nothing else; for any other
-// Operator --hub, else the default Hub, else "".
+// session's Hub, which --hub may name and nothing else; a seat of a Hub (a
+// pane's personal agent, or an endpoint) links its Epics to its own Hub and
+// is refused --hub naming another (Authorize); for any other Operator --hub,
+// else the default Hub, else "".
 func (e Env) openHubDir(op Operator, flag string) (string, error) {
 	dir, err := hubFlagDir(flag)
 	if err != nil {
 		return "", err
 	}
-	if !op.Personal() {
-		if dir != "" {
-			return dir, nil
+	if op.Personal() {
+		key, err := e.hubOfSession(op.Agent.SessionID)
+		if err != nil {
+			return "", err
 		}
-		return e.defaultHubDir()
+		if dir != "" && key.Dir() != dir && !fsutil.DirWithin(op.Agent.Cwd, dir) {
+			return "", refusal(fault.PermissionDenied, "refused", "%s does not work in %s, and links its Epics to its own Hub", op.Agent.Handle, flag)
+		}
+		return key.Dir(), nil
 	}
-	key, err := e.hubOfSession(op.Agent.SessionID)
-	if err != nil {
-		return "", err
+	if own, ok := op.seatHub(); ok {
+		if dir != "" && !sameHubDir(dir, own) {
+			return "", e.Authorize(op, CapEpicOpen, Target{HubDir: dir})
+		}
+		return own, nil
 	}
-	if dir != "" && key.Dir() != dir && !fsutil.DirWithin(op.Agent.Cwd, dir) {
-		return "", refusal(fault.PermissionDenied, "refused", "%s does not work in %s, and links its Epics to its own Hub", op.Agent.Handle, flag)
+	if dir != "" {
+		return dir, nil
 	}
-	return key.Dir(), nil
+	return e.defaultHubDir()
 }
 
 // newOpener is op opening an Epic linked to hubDir: on its agent's Rex
@@ -661,15 +669,17 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		return EpicResult{OpID: r.OpID}, abandon(fmt.Errorf("trust preflight: %w", err))
 	}
 	// The lead's tab keeps Rex's placeholder name, so it follows its agent
-	// (core.FollowTab). It works in the delegated lane, named in its own
-	// command (lane.go). Its handle is reserved and its mailbox made before
+	// (core.FollowTab). Its handle is reserved and its mailbox made before
 	// the session starts it (provision.go).
 	leadRes, leadHandle, err := e.reserveHandle(ctx, kind)
 	if err != nil {
 		return EpicResult{OpID: r.OpID}, abandon(fmt.Errorf("reserve the %s's handle: %w", lead, err))
 	}
+	// The lead is the execution plane's from its first instruction: the fence
+	// bootstrap records its process before it execs the harness (Rule 0).
+	leadCmd := withReservation(leadRes, withLaunchEnv(leadLaunch, e.withTrust(start, leadLaunch.Args(kind, startCommand(kind, brief)))))
 	panes := []rex.Pane{
-		{Label: lead + core.PaneSeparator + task, Dir: start, Command: withReservation(leadRes, withLaneEnv(withLaunchEnv(leadLaunch, e.withTrust(start, leadLaunch.Args(kind, startCommand(kind, brief))))))},
+		{Label: lead + core.PaneSeparator + task, Dir: start, Command: e.fenceLaunch(FenceEpic, string(leadHandle), leadCmd)},
 	}
 	if acq != nil {
 		// The lead's launch, so a close finds this slot even if the run
@@ -848,10 +858,10 @@ var errEpicNotAsked = errors.New("Rex was not asked for the session")
 // grant: the lifecycle lock is held for local file I/O only.
 const epicRecordFor = 10 * time.Second
 
-// epicPolicy is the policy of an Epic's session: delegated, led by its
-// crew's lead role (epicLead).
+// epicPolicy is the policy of an Epic's session: led by its crew's lead role
+// (epicLead).
 func epicPolicy(session, server, crewName string, by core.Handle, at time.Time) store.SessionPolicy {
-	return store.SessionPolicy{Kind: store.PolicyEpic, SessionID: session, Server: server, LeadRole: epicLead(crewName), Crew: crewName, Delegated: true, CreatedBy: by, CreatedAt: at}
+	return store.SessionPolicy{Kind: store.PolicyEpic, SessionID: session, Server: server, LeadRole: epicLead(crewName), Crew: crewName, CreatedBy: by, CreatedAt: at}
 }
 
 // maxSessionLabel is the longest session label Rex takes (session.create).

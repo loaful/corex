@@ -20,10 +20,9 @@ type notifyResult struct {
 	Deduped bool   `json:"deduped"`
 }
 
-// notify runs hub notify as a program of the user's does: with no ME_LANE
-// (newWorld drops it), and detached from this test's process tree (its parent
-// shell gone before it starts), so the Operator's gate sees no agent above it
-// even when an agent runs the tests.
+// notify runs hub notify as a program of the user's does: detached from this
+// test's process tree (its parent shell gone before it starts), so the
+// Operator's gate sees no agent above it even when an agent runs the tests.
 func (w *world) notify(args ...string) (notifyResult, int, string) {
 	w.t.Helper()
 	dir := w.t.TempDir()

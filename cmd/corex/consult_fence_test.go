@@ -81,7 +81,7 @@ func TestConsultBootstrapFence(t *testing.T) {
 	if err != nil || !ok || r.Process.PID == 0 || r.Process.StartTime == 0 {
 		t.Fatalf("the receipt's process: %+v %v %v", r, ok, err)
 	}
-	entries, _ := os.ReadDir(filepath.Join(fence, "corex-consult-"+strconv.Itoa(os.Getuid())))
+	entries, _ := os.ReadDir(filepath.Join(fence, "corex-fence-"+strconv.Itoa(os.Getuid())))
 	if len(entries) != 1 {
 		t.Fatalf("fence entries %v", entries)
 	}

@@ -191,32 +191,32 @@ func (e Env) callerFromBlock(getenv func(string) string) (Location, error) {
 // bound to this process, and name the consultant handle, and that handle must
 // hold an adopted local lease in the consult's bound pane under ancestors.
 func (e Env) verifyConsultBlock(f fenceEntry, loc Location, ancestors []proc, leases []store.Lease) error {
-	r, found, err := e.Store.Consult(f.Receipt)
+	r, found, err := e.Store.Consult(f.ID)
 	if err != nil {
 		return err
 	}
 	if !found || !r.Open() || !r.Bound() || r.Process != f.Process {
-		return consultFenceRefused("this command runs in consult %s's process (pid %d), which has no active bound pane for REX_BLOCK %s", f.Receipt, f.Process.PID, loc.Block)
+		return consultFenceRefused("this command runs in consult %s's process (pid %d), which has no active bound pane for REX_BLOCK %s", f.ID, f.Process.PID, loc.Block)
 	}
 	if loc.Block != r.Block || (loc.Server != "" && loc.Server != r.Server) {
-		return consultFenceRefused("this command runs in consult %s's process (pid %d), which cannot use REX_BLOCK %s (its bound block is %s)", f.Receipt, f.Process.PID, loc.Block, r.Block)
+		return consultFenceRefused("this command runs in consult %s's process (pid %d), which cannot use REX_BLOCK %s (its bound block is %s)", f.ID, f.Process.PID, loc.Block, r.Block)
 	}
 	if r.Handle == "" {
-		return consultFenceRefused("this command runs in consult %s's process (pid %d), whose consultant has not been adopted in %s yet", f.Receipt, f.Process.PID, r.Block)
+		return consultFenceRefused("this command runs in consult %s's process (pid %d), whose consultant has not been adopted in %s yet", f.ID, f.Process.PID, r.Block)
 	}
 	l, ok := leaseIn(leases, Location{Server: r.Server, Block: r.Block})
 	if !ok || l.Handle != r.Handle || l.Adopting {
-		return consultFenceRefused("this command runs in consult %s's process (pid %d), whose bound block %s has no adopted consultant %s", f.Receipt, f.Process.PID, r.Block, r.Handle)
+		return consultFenceRefused("this command runs in consult %s's process (pid %d), whose bound block %s has no adopted consultant %s", f.ID, f.Process.PID, r.Block, r.Handle)
 	}
 	if !localServer(l.Server) || l.Incarnation.PID <= 0 {
-		return consultFenceRefused("this command runs in consult %s's process (pid %d), whose live agent %s cannot be verified on this host", f.Receipt, f.Process.PID, l.Handle)
+		return consultFenceRefused("this command runs in consult %s's process (pid %d), whose live agent %s cannot be verified on this host", f.ID, f.Process.PID, l.Handle)
 	}
 	rec, err := e.agentForLease(l)
 	if err != nil {
 		return err
 	}
 	if err := callerUnderAncestors(rec, rec.Session(), ancestors); err != nil {
-		return consultFenceRefused("this command runs in consult %s's process (pid %d), which does not run under consultant %s's live process (%v)", f.Receipt, f.Process.PID, rec.Handle, err)
+		return consultFenceRefused("this command runs in consult %s's process (pid %d), which does not run under consultant %s's live process (%v)", f.ID, f.Process.PID, rec.Handle, err)
 	}
 	return nil
 }

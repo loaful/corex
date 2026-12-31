@@ -101,17 +101,6 @@ func TestBlackBoxContract(t *testing.T) {
 			t.Errorf("legacy %s: exit %d %q", v, p.code, errCode(m))
 		}
 	}
-	// Guarded commands under ME_LANE=delegated: exit 6.
-	for _, cmd := range registry().Commands {
-		if cmd.Guard == cli.GuardNone {
-			continue
-		}
-		args := invocation(t, cmd, "", "", "")
-		p := runBin([]string{"ME_LANE=delegated"}, args...)
-		if m := envelopeOf(args, p); p.code != 6 || errCode(m) != "guard_denied" {
-			t.Errorf("%q delegated: exit %d %q, want 6", args, p.code, errCode(m))
-		}
-	}
 	// Guarded commands under `env -i`, which leaves no HOME and so no
 	// records to decide by: exit 6, never internal.
 	for _, cmd := range registry().Commands {

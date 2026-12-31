@@ -7,8 +7,8 @@ summary: The Operator opens, watches, and closes Epics; the lead runs the goal, 
 An Epic is a Rex session with one lead, which runs the user's goal. The
 Operator opens, watches, and closes it: a personal agent
 (`agent join --role personal`), a top-level agent with no role, or the user
-outside Rex. Anyone else, an Epic's agents and a run with `ME_LANE` set
-included, gets exit 6 `guard_denied`.
+outside Rex. Anyone else, an Epic's agents included, gets exit 6
+`guard_denied`.
 
 ## Open and close (the Operator)
 

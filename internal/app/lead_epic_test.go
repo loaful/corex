@@ -193,9 +193,8 @@ func TestEpicLeadSummonsItsReviewer(t *testing.T) {
 	}
 }
 
-// An Epic runs delegated: its implementer lead carries ME_LANE=delegated in
-// its own command, and the reviewer the lead starts in the Epic's session
-// does too.
+// An Epic's lead and the reviewer the lead starts in the Epic's session are
+// both launched by the adapter (withLaunchEnv).
 func TestEpicRunsItsLeadAndItsReviewerUnattended(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
 	e.Crews = crew.Load
@@ -211,7 +210,7 @@ func TestEpicRunsItsLeadAndItsReviewerUnattended(t *testing.T) {
 	}
 	for i, p := range term.sessions_[0].panes {
 		if !lanePrefix(p.Command) {
-			t.Errorf("pane %d (%s) %q: want %s=1 in its env prefix", i, p.Label, p.Command, LaneEnv)
+			t.Errorf("pane %d (%s) %q: want the launch env in its env prefix", i, p.Label, p.Command)
 		}
 	}
 
@@ -262,7 +261,7 @@ func TestEpicOpIDReconcilesItsSessionWithItsLeadAndPolicy(t *testing.T) {
 		t.Fatalf("retry %+v", again)
 	}
 	p, ok, err := e.Store.SessionPolicy("session:epic-1")
-	if err != nil || !ok || !p.Delegated || p.CreatedBy != "claude-01" || p.Server != fakeServer {
+	if err != nil || !ok || !p.Epic() || p.CreatedBy != "claude-01" || p.Server != fakeServer {
 		t.Fatalf("policy after the retry %+v %v %v", p, ok, err)
 	}
 }

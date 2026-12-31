@@ -92,7 +92,7 @@ func guardReason(err error) (fault.Code, string) {
 	return f.Code, reason
 }
 
-// An agent adopted with no role label, no summon, and no ME_LANE, in
+// An agent adopted with no role label and no summon, in
 // a Hub directory and a session of no Epic, is the session's personal
 // agent, and the session is recorded as that Hub's before its identity is;
 // the policy stays when the agent leaves. A repository linked into the Hub
@@ -102,7 +102,7 @@ func TestHubAutoPersonal(t *testing.T) {
 	e, term, hubDir := hubWorld(t)
 	hookAs(t, e, term, "block:a", "s1", "", HookInput{})
 	rec, ok, err := e.agentAt("block:a")
-	if err != nil || !ok || rec.Role != core.PersonalRole || rec.Delegated {
+	if err != nil || !ok || rec.Role != core.PersonalRole {
 		t.Fatalf("adopted in the Hub: %+v %v %v", rec, ok, err)
 	}
 	p, ok, err := e.Store.SessionPolicy("session:s")
@@ -140,7 +140,6 @@ func TestHubAutoPersonal(t *testing.T) {
 		in    HookInput
 		setup func(session string)
 	}{
-		"unattended": {HookInput{Delegated: true}, func(string) {}},
 		"epic policy": {HookInput{}, func(session string) {
 			if err := e.Store.PutSessionPolicy(epicPolicy(session, fakeServer, "", "claude-09", e.Now())); err != nil {
 				t.Fatal(err)

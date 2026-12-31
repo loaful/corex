@@ -158,8 +158,8 @@ func TestAnAppointmentOpensTheCoordinator(t *testing.T) {
 	if l.Dir != projectFolder(w.hub, "alpha") || l.Label != core.CoordinatorRole || !strings.Contains(cmd, "\x00claude\x00") || !strings.Contains(cmd, "haiku") || l.Command[len(l.Command)-1] != core.CoordinatorPrompt {
 		t.Errorf("opened %+v", l)
 	}
-	if strings.Contains(cmd, "QUOTE ME") || strings.Contains(cmd, LaneEnv+"=") {
-		t.Errorf("the command quotes the user or leaves their lane: %q", l.Command)
+	if strings.Contains(cmd, "QUOTE ME") {
+		t.Errorf("the command quotes the user: %q", l.Command)
 	}
 	w.is(t, "opened", l.Block, core.CoordinatorRole, true)
 	if again := w.appoint(t, AppointRequest{}); again.Coordinator.Status != CoordinatorHere || again.Changed {

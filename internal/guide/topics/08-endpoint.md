@@ -1,0 +1,60 @@
+---
+topic: endpoint
+summary: A Hub's control-plane seats that are no Rex pane: an endpoint registered for a Hub, bound to a running process, and who may do what
+---
+# Endpoints: a Hub's seats outside Rex
+
+A personal agent adopted in a Rex pane speaks for its Hub. So does an
+**endpoint**: a program the user runs on this machine (a personal bridge), or
+a remote personal channel reached through one. The user registers it for a
+Hub, and a seat of the Hub binds a running process to it; every command that
+descends from that process speaks for the endpoint's Hub, as a pane's personal
+agent does.
+
+```bash
+corex endpoint list --hub ~/me
+corex endpoint register her --hub ~/me --notify all --human-surface
+corex endpoint open her --hub ~/me --pid <pid>      # or: corex endpoint run her --hub ~/me -- <cmd>
+corex endpoint close her --hub ~/me
+corex endpoint revoke her --hub ~/me
+```
+
+`register` and `revoke` are the user's own shell's alone: an agent is refused
+`guard_denied` (exit 6, `user_only`). `open`, `close`, `run`, and `list` are
+the user's or a seat of that Hub's; another Hub's seat is refused.
+
+- **register** declares the endpoint for a Hub, and what it is told: `--notify
+  all` (every occurrence of its Hub), `owned` (the ones it owns), or `none`;
+  `--human-surface` marks the user answering there. Registering one the user
+  revoked registers it again.
+- **open** binds a process to it: the pid you name, or this one. The binding
+  is the endpoint's next generation, and the seat speaks for the Hub while
+  that process lives. `run` binds this process and runs the command in its
+  place.
+- **close** ends the binding; the endpoint stays registered. **revoke** ends
+  the seat until the user registers it again.
+
+What is recorded is this machine's fact and nothing else: the Hub, the
+endpoint's id, the bound process's pid and start time, and the generation.
+`list` says whether the process a binding names is still the one it bound.
+
+## Who is refused, in what order
+
+The gate decides who runs a command before anything else, in this order:
+
+1. **The execution fence.** An Epic's agent, a summon, a revive, a consult,
+   and every process under them are the execution plane's: refused with
+   `guard_denied`, reason `execution_fence`, whatever the environment says and
+   whatever endpoint it claims.
+2. **A pane's agent.** A live agent adopted in a Rex pane (`pane:<handle>`).
+3. **An endpoint's binding.** A process an endpoint's open bound, and
+   everything under it (`channel:<id>`).
+4. **The user's own shell**, or a harness session no hook adopted.
+
+The user's shell runs everything. A seat of a Hub (a pane's personal agent of
+it, or its endpoint) does what the Hub's control plane does, on that Hub
+alone: opening, closing, and amending its Epics, taking one over, sending to
+its projects, binding its endpoints. A harness no hook adopted and a standalone
+agent keep the coordination writes (the guide's `epic`, `mail`, and `project`
+commands), and nothing else. The user's own settings (`trust`, `install`,
+`hub add|remove`, `endpoint register|revoke`) are the user's shell's alone.

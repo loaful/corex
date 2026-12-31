@@ -202,12 +202,15 @@ func (e Env) TakeEpic(ctx context.Context, getenv func(string) string, r TakeReq
 	if err != nil {
 		return TakeResult{}, err
 	}
-	if !op.Personal() {
-		return TakeResult{}, refusal(fault.PermissionDenied, "refused", "only a %s agent of the Epic's Hub takes it over, since its reports ring the agent that does", core.PersonalRole)
-	}
 	scope, err := e.cockpitScope(op, CockpitViewRequest{Hub: r.Hub})
 	if err != nil {
 		return TakeResult{}, err
+	}
+	if err := e.authorizeSeat(op, CapEpicTake, scope.hubDir); err != nil {
+		return TakeResult{}, err
+	}
+	if !op.Personal() {
+		return TakeResult{}, refusal(fault.PermissionDenied, "refused", "only a %s agent adopted in a Rex pane takes an Epic over, since its reports ring the agent that does", core.PersonalRole)
 	}
 	me, hub := *op.Agent, scope.members[0].Hub
 	if hub == "" {

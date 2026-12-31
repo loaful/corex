@@ -23,7 +23,7 @@ check-app:
 
 # check-callers is the black-box check of who may call corex, by real processes.
 check-callers:
-	bash scripts/check-caller-lane.sh
+	bash scripts/check-caller-fence.sh
 
 check-packages:
 	scripts/test-shards.sh 1 "$(OTHERS) ./internal/e2e" -tags nosync -short -race -timeout 10m

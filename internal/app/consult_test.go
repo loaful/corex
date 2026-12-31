@@ -94,7 +94,7 @@ func consultWorld(t *testing.T) (e Env, term *fakeTerm, hubDir string, personal 
 		term.mu.Unlock()
 	}
 	term.mu.Unlock()
-	return e, term, hubDir, Operator{Agent: &rec, Loc: Location{Server: fakeServer, Block: "block:a"}}
+	return e, term, hubDir, Operator{Agent: &rec, HubDir: hubDir, Loc: Location{Server: fakeServer, Block: "block:a"}}
 }
 
 func openConsult(t *testing.T, e Env, op Operator, name string, extra ...func(*ConsultRequest)) ConsultResult {
@@ -394,7 +394,6 @@ func TestConsultPreAdoptionGuard(t *testing.T) {
 	envs := map[string]func(string) string{
 		"inherited": func(k string) string { return inherited[k] },
 		"env -i":    func(string) string { return "" },
-		"delegated": paneEnv("", LaneEnv, LaneDelegated),
 	}
 	fenced := func(when string) {
 		t.Helper()
@@ -697,7 +696,7 @@ func TestConsultOpenAndCloseContracts(t *testing.T) {
 		t.Fatalf("open in the second Hub: %+v %v", res, err)
 	}
 	if l := term.launches[len(term.launches)-1]; !lanePrefix(l.Command) {
-		t.Errorf("the consult does not run in the delegated lane: %q", l.Command)
+		t.Errorf("the consult is not launched by the adapter: %q", l.Command)
 	}
 	pid := orphan(t)
 	if err := e.bindConsultProcess(ctx, res.Receipt(), pid); err != nil {

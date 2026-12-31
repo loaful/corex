@@ -16,6 +16,7 @@ import (
 // envOf reads the assignments of cmd's env prefix, as a launched agent's
 // hook finds them in its environment.
 func launchEnvOf(cmd []string) func(string) (string, bool) {
+	cmd = unfence(cmd)
 	vars := map[string]string{}
 	if len(cmd) > 0 && cmd[0] == "env" {
 		for _, a := range cmd[1:] {

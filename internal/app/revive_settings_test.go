@@ -43,7 +43,7 @@ func (w *reviveWorld) withAgent(kind core.Kind, model, effort string, pid int) c
 	}
 	w.term.mu.Unlock()
 	h := core.Handle(string(kind) + "-07")
-	put(w.t, w.e, seed{Handle: h, Kind: kind, Role: implementerRole, Parent: "pi-01", Depth: 1, BlockID: "block:c", SessionID: reviveSess, WindowID: "window:c", AgentPID: pid, AgentSessionID: usedSID, Cwd: w.dir, Delegated: true, Launched: true, Model: model, Effort: effort, AdoptedAt: time.Now().Add(-time.Hour)})
+	put(w.t, w.e, seed{Handle: h, Kind: kind, Role: implementerRole, Parent: "pi-01", Depth: 1, BlockID: "block:c", SessionID: reviveSess, WindowID: "window:c", AgentPID: pid, AgentSessionID: usedSID, Cwd: w.dir, Launched: true, Model: model, Effort: effort, AdoptedAt: time.Now().Add(-time.Hour)})
 	return h
 }
 

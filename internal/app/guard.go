@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,9 +17,65 @@ import (
 const (
 	// GuardOperatorOnly: the Operator allowlist does not admit the caller.
 	GuardOperatorOnly = "operator_only"
-	// GuardDelegated: the caller runs, or is recorded, in the delegated lane.
+	// GuardDelegated: the caller's record was marked by an earlier version as
+	// working in the execution plane (the retired delegated bit), and such a
+	// record never becomes the Operator's.
 	GuardDelegated = "delegated"
+	// GuardUserOnly: the command is the user's alone (a change to their own
+	// settings: cli.TierUser), and the caller is a personal agent, another
+	// agent, or a harness no hook adopted.
+	GuardUserOnly = "user_only"
+	// GuardExecutionFence: the command descends from a launch in the
+	// execution plane (Rule 0 of the gate), which never acts as the user or
+	// a control-plane seat.
+	GuardExecutionFence = "execution_fence"
 )
+
+// UserGate refuses a caller that is not the user's bare shell to a command of
+// tier TierUser (cli.TierUser): those change the user's own settings and are
+// the user's alone, never a personal agent's, another agent's, or a harness
+// no hook adopted. It needs no Rex or amq binary.
+func UserGate(getenv func(string) string) error {
+	e, err := guardEnv()
+	if err != nil {
+		return err
+	}
+	return e.UserGate(getenv)
+}
+
+// UserGate is UserGate on e: the user's own shell, with no agent record
+// above it and no harness session no hook adopted.
+func (e Env) UserGate(getenv func(string) string) error {
+	if err := e.fenceConsult(); err != nil {
+		return err
+	}
+	hint := "this command changes the user's own settings, and only the user's own shell runs it; ask the user to run it"
+	r, err := e.whoRuns(getenv)
+	if err != nil {
+		// whoRuns refuses a caller it cannot identify as the Operator's; the
+		// reason here is this gate's own.
+		var fe *fault.Error
+		if errors.As(err, &fe) && fe.Code == fault.GuardDenied {
+			return guardRefused(GuardUserOnly, hint, "%s", fe.Message)
+		}
+		return err
+	}
+	switch {
+	case r.fence != nil:
+		return guardRefused(GuardUserOnly, hint, "this command changes the user's own settings, and it descends from the execution plane's launch (%s)", r.fence.ID)
+	case r.deep:
+		return guardRefused(GuardUserOnly, hint, "this command runs at least %d processes deep, too deep to tell which agent started it", maxAncestors)
+	case r.rec != nil:
+		return guardRefused(GuardUserOnly, hint, "this command changes the user's own settings, and it runs under %s", r.rec.Handle)
+	case r.endpoint != nil:
+		return guardRefused(GuardUserOnly, hint, "this command changes the user's own settings, and it runs under the endpoint %s", r.endpoint.ID)
+	case len(r.others) > 0:
+		return guardRefused(GuardUserOnly, hint, "this command changes the user's own settings, and it runs under %s", r.others[0].Handle)
+	case r.harness != "":
+		return guardRefused(GuardUserOnly, hint, "this command changes the user's own settings, and it runs in a %s session no hook adopted", r.harness)
+	}
+	return nil
+}
 
 // guardRefused builds a guard_denied error that wraps ErrRefused, names
 // reason in details.reason, and carries hint.
@@ -48,4 +105,14 @@ func guardEnv() (Env, error) {
 		LookPath:  exec.LookPath,
 		ClaudeDir: core.HarnessDirs(userHome(), os.Getenv).Claude,
 	}, nil
+}
+
+// executionFenceRefused is the refusal of a command whose ancestry holds an
+// execution-plane launch: guard_denied (exit 6), whatever the environment
+// names and whatever seat the process claims.
+func executionFenceRefused(f fenceEntry) *fault.Error {
+	return guardRefused(GuardExecutionFence,
+		"the execution plane never acts as the user or a control-plane seat; an Epic's agent reads its own Epic's grant, and mails its lead",
+		"this command descends from the execution plane's %s launch (%s, pid %d), so it is not the user's and no seat's",
+		f.Kind, f.ID, f.Process.PID)
 }

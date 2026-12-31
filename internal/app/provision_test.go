@@ -22,6 +22,7 @@ import (
 
 // cmdEnv is the value cmd's env prefix gives name; "" when none.
 func cmdEnv(cmd []string, name string) string {
+	cmd = unfence(cmd)
 	if len(cmd) == 0 || cmd[0] != "env" {
 		return ""
 	}

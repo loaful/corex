@@ -165,16 +165,6 @@ func (e Env) takeRole(ctx context.Context, loc Location, h core.Handle, session,
 	}
 	var hubKey core.HubKey
 	if core.IsPersonal(role) && !core.IsPersonal(rec.Role) {
-		if rec.Delegated {
-			return agent{}, fault.New(fault.GuardDenied, "a personal agent is in the personal lane, and %s is recorded in the delegated lane", rec.Handle).
-				WithCause(ErrRefused).With("reason", GuardDelegated)
-		}
-		if e.Getenv != nil {
-			if m := laneMarker(e.Getenv); m != "" {
-				return agent{}, fault.New(fault.GuardDenied, "a personal agent is in the personal lane, and this command runs in the delegated lane (%s)", m).
-					WithCause(ErrRefused).With("reason", GuardDelegated)
-			}
-		}
 		if rec.Parent != "" || rec.Depth > 0 || rec.Launched {
 			return agent{}, fault.New(fault.GuardDenied, "a personal agent is started by the user, and %s was launched or summoned", rec.Handle).
 				WithCause(ErrRefused).With("reason", core.ReasonNoPersonal)

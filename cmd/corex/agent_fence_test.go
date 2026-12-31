@@ -111,8 +111,8 @@ run approver "` + bin + `" epic amend approve am-1 --expected-sha256 ` + strings
 }
 
 // A harness a script runtime hosts (`node …/pi`), which corex has no record
-// of, is found by its argv in the real process table: it is an agent of the
-// user's, whose settings it may change, and approves nothing.
+// of, is found by its argv in the real process table: it is an agent, and
+// neither the user's own settings nor an approval is its to make.
 func TestNodeHostedHarnessApprovesNothing(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the adapter")
@@ -145,11 +145,13 @@ process.exit(r.status === null ? 1 : r.status);
 	if err := os.WriteFile(pi, []byte(js), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command(node, pi, "hub", "add", scratch, "--dry-run", "--json").CombinedOutput(); err != nil {
+	cmd := exec.Command(node, pi, "hub", "add", scratch, "--dry-run", "--json")
+	out, err := cmd.CombinedOutput()
+	if err == nil || cmd.ProcessState.ExitCode() != 6 || !strings.Contains(string(out), `"reason":"`+app.GuardUserOnly+`"`) {
 		t.Errorf("node pi changing a setting: %v %s", err, out)
 	}
-	cmd := exec.Command(node, pi, "epic", "amend", "approve", "am-1", "--expected-sha256", strings.Repeat("a", 64), "--hub", scratch, "--json")
-	out, err := cmd.CombinedOutput()
+	cmd = exec.Command(node, pi, "epic", "amend", "approve", "am-1", "--expected-sha256", strings.Repeat("a", 64), "--hub", scratch, "--json")
+	out, err = cmd.CombinedOutput()
 	if err == nil || cmd.ProcessState.ExitCode() != 6 || !strings.Contains(string(out), `"reason":"`+app.GuardOperatorOnly+`"`) {
 		t.Errorf("node pi approving: %v %s", err, out)
 	}

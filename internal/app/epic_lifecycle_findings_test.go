@@ -241,7 +241,6 @@ func TestFinding2ClosePreservesClosedLinksWhenLifecycleAbsent(t *testing.T) {
 			Kind:      store.PolicyEpic,
 			SessionID: "session:epic",
 			Server:    fakeServer,
-			Delegated: true,
 			CreatedAt: time.Now().UTC(),
 		}); err != nil {
 			t.Fatal(err)
@@ -368,7 +367,6 @@ func TestFinding2ClosePreservesClosedLinksWhenLifecycleAbsent(t *testing.T) {
 			Kind:      store.PolicyEpic,
 			SessionID: "session:epic",
 			Server:    fakeServer,
-			Delegated: true,
 			CreatedAt: time.Now().UTC(),
 		}); err != nil {
 			t.Fatal(err)

@@ -555,13 +555,21 @@ type closer struct {
 func (c closer) personal() bool { return c.op.Personal() }
 
 // newCloser is op closing (or stopping) session, an Epic of the Hub
-// directory hub when one is named; it never is the caller's own session.
+// directory hub when one is named; it never is the caller's own session. A
+// seat of a Hub closes its own Hub's Epics: --hub naming another is refused
+// (Authorize), and no flag takes its Hub.
 func (e Env) newCloser(op Operator, session, hub string) (closer, error) {
 	c := closer{op: op}
 	if session == "" || op.Personal() && session == op.Agent.SessionID {
 		return c, fmt.Errorf("%w: name an Epic session other than your own", ErrUsage)
 	}
 	var err error
+	if op.Channel() {
+		if c.hubDir, err = e.authorizeHub(op, CapEpicClose, hub); err != nil {
+			return c, err
+		}
+		return c, nil
+	}
 	if c.hubDir, err = hubFlagDir(hub); err != nil || !op.Personal() {
 		return c, err
 	}
@@ -848,7 +856,13 @@ func (c closer) owns(lc store.EpicLifecycle) bool {
 func (e Env) closeTarget(c closer, session string) (core.SessionKey, error) {
 	if c.personal() {
 		l, err := e.linkTo(*c.op.Agent, c.me, session)
-		return l.Epic, err
+		if err != nil {
+			return core.SessionKey{}, err
+		}
+		if err := e.authorizeEpic(c.op, CapEpicClose, session); err != nil {
+			return core.SessionKey{}, err
+		}
+		return l.Epic, nil
 	}
 	p, hasPolicy, err := e.Store.SessionPolicy(session)
 	if err != nil {

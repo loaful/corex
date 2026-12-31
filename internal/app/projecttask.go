@@ -609,16 +609,19 @@ func (e Env) TakeTask(ctx context.Context, getenv func(string) string, r TaskTak
 	if err != nil {
 		return res, err
 	}
+	scope, err := e.cockpitScope(op, CockpitViewRequest{Hub: r.Hub})
+	if err != nil {
+		return res, err
+	}
+	if err := e.authorizeSeat(op, CapEpicTake, scope.hubDir); err != nil {
+		return res, err
+	}
 	if !op.Personal() {
-		return res, refusal(fault.PermissionDenied, "refused", "only a %s agent of the Hub takes a result over, since it rings the agent that does", core.PersonalRole)
+		return res, refusal(fault.PermissionDenied, "refused", "only a %s agent adopted in a Rex pane takes a result over, since it rings the agent that does", core.PersonalRole)
 	}
 	if r.Force && strings.TrimSpace(r.Asked) == "" {
 		return res, fault.New(fault.ConfirmationRequired, "a result is taken from an asker that is there on the user's word: give their own words (--asked)").
 			WithHint("relay the user's words verbatim; never write them yourself")
-	}
-	scope, err := e.cockpitScope(op, CockpitViewRequest{Hub: r.Hub})
-	if err != nil {
-		return res, err
 	}
 	if scope.hubDir == "" {
 		return res, noHubToTake()
