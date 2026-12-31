@@ -1,132 +1,107 @@
 #!/usr/bin/env bash
 # Model-checks formal/hub-bell: the as-built configurations must pass, and
 # each negative control must violate the one property it names, proving that
-# property can fail.
+# property can fail. All eleven run in one bounded parallel pool.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+script_dir="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=../lib/tlc.sh
+. "$script_dir/../lib/tlc.sh"
+trap tlc_cleanup EXIT
+trap 'tlc_abort 130' INT
+trap 'tlc_abort 143' TERM
 
-resolve_java() {
-  if [[ -n "${JAVA_BIN:-}" ]]; then
-    "$JAVA_BIN" -version >/dev/null 2>&1 && { printf '%s\n' "$JAVA_BIN"; return 0; }
-    echo "error: JAVA_BIN='$JAVA_BIN' failed java -version" >&2
-    return 1
-  fi
-  if command -v java >/dev/null 2>&1 && java -version >/dev/null 2>&1; then
-    command -v java
-    return 0
-  fi
-  local candidate
-  for candidate in "$HOME/.sdkman/candidates/java/current/bin/java" "/opt/homebrew/opt/openjdk/bin/java"; do
-    if [[ -x "$candidate" ]] && "$candidate" -version >/dev/null 2>&1; then
-      printf '%s\n' "$candidate"
-      return 0
-    fi
-  done
-  echo "error: no working Java runtime found (set JAVA_BIN or install OpenJDK)" >&2
-  return 1
-}
+tlc_init "$script_dir"
+spec="$script_dir/HubBell.tla"
 
-is_jar() { [[ -f "$1" ]] && [[ "$(head -c 2 "$1" 2>/dev/null || true)" == "PK" ]]; }
+# "label|cfg|pass" or "label|cfg|violation|Property", largest first so the
+# pool starts the three long searches before the small controls.
+plan=(
+	"hub-bell|HubBell.cfg|pass"
+	"hub-bell-project|HubBellProject.cfg|pass"
+	"hub-bell-two-entries|HubBellTwoEntries.cfg|pass"
+	"no-notice-control|HubBellNoNotice.cfg|violation|HeardOrShown"
+	"closed-silent-control|HubBellClosedSilent.cfg|violation|HeardOrShown"
+	"no-attempt-control|HubBellNoAttempt.cfg|violation|NoSecondTargetWhileFirstLive"
+	"last-spoken-control|HubBellLastSpoken.cfg|violation|OnlyTheOwnerIsRung"
+	"mark-failed-control|HubBellMarkFailed.cfg|violation|RecordedMeansShown"
+	"two-takers-control|HubBellTwoTakers.cfg|violation|OneTakerGetsIt"
+	"wrong-holder-control|HubBellWrongHolder.cfg|violation|OnlyTheHolderIsRung"
+	"hub-bell-quiet|HubBellQuiet.cfg|pass"
+)
 
-resolve_tla2tools() {
-  if [[ -n "${TLA2TOOLS_JAR:-}" ]]; then
-    is_jar "$TLA2TOOLS_JAR" && { printf '%s\n' "$TLA2TOOLS_JAR"; return 0; }
-    echo "error: TLA2TOOLS_JAR='$TLA2TOOLS_JAR' is not a JAR archive" >&2
-    return 1
-  fi
-  local candidate
-  for candidate in \
-    "$HOME/.local/share/mise/installs/http-tla2tools/latest/tla2tools.jar" \
-    "$HOME/.local/share/mise/shims/tla2tools.jar" \
-    "/opt/homebrew/opt/tlaplus/libexec/tla2tools.jar"; do
-    if is_jar "$candidate"; then
-      printf '%s\n' "$candidate"
-      return 0
-    fi
-  done
-  echo "error: tla2tools.jar not found (set TLA2TOOLS_JAR or install tla2tools)" >&2
-  return 1
-}
+n=${#plan[@]}
+# The three as-built configurations that search a large state space run one
+# per third of the cores; the quiet one and the seven negative controls are
+# small and share what is left.
+workers_big=$((TLC_CPUS / 3))
+[ "$workers_big" -lt 1 ] && workers_big=1
+max=3
 
-JAVA_CMD="$(resolve_java)"
-TLC_JAR="$(resolve_tla2tools)"
+jobs=()
+ids=()
+for i in "${!plan[@]}"; do
+	IFS='|' read -r label cfg _ <<<"${plan[$i]}"
+	case "$label" in
+	hub-bell | hub-bell-project | hub-bell-two-entries) w="$workers_big" ;;
+	*) w=1 ;;
+	esac
+	tlc_job "$label" "$spec" "$script_dir/$cfg" "$w" 600
+	ids+=("$TLC_JOB_ID")
+done
 
-tmpdir="$(mktemp -d)"
-trap 'rm -rf "$tmpdir"' EXIT
-
-# tlc <label> <cfg>: runs TLC, leaving its output in $tmpdir/<label>.out
-# and its exit status in $tlc_rc.
-tlc() {
-  local label="$1" cfg="$2"
-  echo "==> Checking ${label} (HubBell.tla / ${cfg})"
-  set +e
-  # OffHeapDiskFPSet avoids TLC 2.19's MSBDiskFPSet ArithmeticException in
-  # reportSuccess's fingerprint-collision estimate, after the check is done.
-  "$JAVA_CMD" -XX:+UseParallelGC \
-    -Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.OffHeapDiskFPSet \
-    -cp "$TLC_JAR" tlc2.TLC \
-    -workers auto \
-    -metadir "$tmpdir/meta-${label}" \
-    -cleanup \
-    -config "$SCRIPT_DIR/$cfg" \
-    "$SCRIPT_DIR/HubBell.tla" >"$tmpdir/${label}.out" 2>&1
-  tlc_rc=$?
-  set -e
-}
+t0="$(tlc_now)"
+tlc_run_jobs "$max" "${ids[@]}"
+wall="$(tlc_elapsed "$t0" "$(tlc_now)")"
 
 failures=0
-
-expect_pass() {
-  local label="$1" cfg="$2" out="$tmpdir/$1.out"
-  tlc "$label" "$cfg"
-  passes=$((passes + 1))
-  if [[ $tlc_rc -ne 0 ]] || ! grep -q 'Model checking completed. No error has been found.' "$out" ||
-    grep -Eq '(^Error:|is violated|Temporal properties were violated|TLC threw an unexpected exception)' "$out"; then
-    echo "FAIL: ${label} (exit=${tlc_rc})" >&2
-    cat "$out" >&2
-    failures=$((failures + 1))
-    return
-  fi
-  grep -E '(states generated|Finished in)' "$out" || true
-  echo "PASS: ${label}"
-}
-
-# expect_violation <label> <cfg> <property>: the control must break exactly
-# that invariant or temporal property (and not fail for any other reason).
-# TLC does not name a violated temporal property, so the configuration must
-# list no other.
-expect_violation() {
-  local label="$1" cfg="$2" prop="$3" out="$tmpdir/$1.out" listed
-  tlc "$label" "$cfg"
-  controls=$((controls + 1))
-  listed="$(sed -n '/^PROPERTIES/,$p' "$SCRIPT_DIR/$cfg" | sed '1d' | tr -d ' \n')"
-  if grep -q "Invariant ${prop} is violated" "$out" ||
-    { [[ "$listed" == "$prop" ]] && grep -q 'Temporal properties were violated' "$out"; }; then
-    echo "PASS: ${label} violates ${prop} as designed"
-    return
-  fi
-  echo "FAIL: ${label} was meant to violate ${prop} (exit=${tlc_rc})" >&2
-  cat "$out" >&2
-  failures=$((failures + 1))
-}
-
 passes=0
 controls=0
-expect_pass "hub-bell" "HubBell.cfg"
-expect_pass "hub-bell-quiet" "HubBellQuiet.cfg"
-expect_pass "hub-bell-two-entries" "HubBellTwoEntries.cfg"
-expect_pass "hub-bell-project" "HubBellProject.cfg"
-expect_violation "no-attempt-control" "HubBellNoAttempt.cfg" "NoSecondTargetWhileFirstLive"
-expect_violation "no-notice-control" "HubBellNoNotice.cfg" "HeardOrShown"
-expect_violation "last-spoken-control" "HubBellLastSpoken.cfg" "OnlyTheOwnerIsRung"
-expect_violation "closed-silent-control" "HubBellClosedSilent.cfg" "HeardOrShown"
-expect_violation "mark-failed-control" "HubBellMarkFailed.cfg" "RecordedMeansShown"
-expect_violation "two-takers-control" "HubBellTwoTakers.cfg" "OneTakerGetsIt"
-expect_violation "wrong-holder-control" "HubBellWrongHolder.cfg" "OnlyTheHolderIsRung"
+for i in "${!plan[@]}"; do
+	IFS='|' read -r label cfg kind prop <<<"${plan[$i]}"
+	id="${ids[$i]}"
+	tlc_result "$id"
+	out="$TLC_TMP/out-$id"
+	if [ "$kind" = "pass" ]; then
+		passes=$((passes + 1))
+		if [ "$tlc_verdict" != "pass" ]; then
+			printf 'FAIL: %s (%s)\n' "$label" "$tlc_verdict" >&2
+			tlc_fail_detail "$id"
+			failures=$((failures + 1))
+		else
+			printf 'PASS: %s\n' "$label"
+		fi
+		continue
+	fi
+	controls=$((controls + 1))
+	# TLC does not name a violated temporal property, so a control that
+	# expects one must list no other property. A control only counts when the
+	# run ended in a violation: a timeout or an error is not a witness.
+	matched=0
+	if [ "$tlc_verdict" = "violation" ]; then
+		if [ "$tlc_violated" = "$prop" ]; then
+			matched=1
+		elif [ -z "$tlc_violated" ]; then
+			listed="$(sed -n '/^PROPERTIES/,$p' "$script_dir/$cfg" | sed '1d' | tr -d ' \n')"
+			if [ "$listed" = "$prop" ] && grep -q 'Temporal properties were violated' "$out"; then
+				matched=1
+			fi
+		fi
+	fi
+	if [ "$matched" = "1" ]; then
+		printf 'PASS: %s violates %s as designed\n' "$label" "$prop"
+	else
+		printf 'FAIL: %s was meant to violate %s (verdict=%s, violated=%s)\n' \
+			"$label" "$prop" "$tlc_verdict" "${tlc_violated:-none}" >&2
+		tlc_fail_detail "$id"
+		failures=$((failures + 1))
+	fi
+done
 
-if [[ $failures -ne 0 ]]; then
-  echo "hub-bell formal check FAILED: ${failures} configuration(s) did not behave as designed." >&2
-  exit 1
+if [ "$failures" -ne 0 ]; then
+	printf 'hub-bell formal check FAILED: %d configuration(s) did not behave as designed (wall %ss).\n' \
+		"$failures" "$wall" >&2
+	exit 1
 fi
-echo "hub-bell formal check PASSED: ${passes} configurations verified, ${controls} negative controls fail as designed."
+printf 'hub-bell formal check PASSED: %d configurations verified, %d negative controls fail as designed (wall %ss).\n' \
+	"$passes" "$controls" "$wall"

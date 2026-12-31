@@ -2619,4 +2619,42 @@ NoCloseOnReworkedHandBack ==
 ReworkFrozenAfterFence ==
     [][(closingFence \/ lcState[PrimarySession] = "closed") => UNCHANGED <<reworkSeq, reworkPending>>]_vars
 
+\* The action properties a config checks are listed in its cfg as one name:
+\* TLC evaluates each listed property formula separately over every state, so
+\* one conjunction over the same conjuncts costs one evaluation instead of one
+\* per formula. TLC still names the conjunct that fails ("Action property
+\* <name> is violated"), so a falsifying mutation is reported by the same
+\* property name as before. Each group is the set the configs listed before the
+\* grouping; no property was added or dropped.
+FreezeActionProps ==
+    /\ HandBackFrozenAfterFence
+    /\ AttentionFrozenAfterFence
+
+LifecycleActionProps ==
+    /\ FreezeActionProps
+    /\ ReworkFrozenAfterFence
+
+GrantActionProps ==
+    /\ LifecycleActionProps
+    /\ GrantHeadMonotonic
+    /\ NoAmendAfterCloseBegan
+
+DeliveryActionProps ==
+    /\ GrantActionProps
+    /\ HandBackRevImmutable
+    /\ DispatchNeverBumpsGrant
+    /\ ReleasePhaseOrthogonalToGrant
+    /\ GrantHeadBumpedOnlyByAmend
+    /\ NoDiscardAfterDispatch
+    /\ NoReleaseWhileOutcomeUnknown
+    /\ GrantHeadMovedOnlyByAmend
+    /\ FirstReportAtHead
+    /\ DispatchOnlyFromIntent
+    /\ FreshReportAtHead
+    /\ ReleasePhaseKeepsHostUnactivated
+    /\ NoDispatchAfterVoid
+    /\ NoReplacementWhileUnresolved
+    /\ NoStaleEpochClose
+
+
 =============================================================================

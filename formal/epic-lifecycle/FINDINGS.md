@@ -94,3 +94,76 @@ Across all checked-in bounds above, TLC exhaustively verified:
 
 Recorded at `06b596ae75cd5337138d8db370ec1479fb71b733`. Removing the conjunct `(storedHBSeq = 0 \/ HasHB(storedHBSeq, storedHBDigest))` from `HandBackListInLifecycle` leaves `EpicLifecycle.cfg` passing with the same 172,678 distinct and 426,645 generated states, so at these bounds the guard excludes no reachable state. The likely reason (read from the model, not proven): every state with a stored hand-back that the lifecycle does not list has `LatestHBSeq = 0` (only `HandBackFirstStore` writes `hand-back.json` before the lifecycle lists it, and then at Seq 1 with nothing listed), which the action's `LatestHBSeq > 0` already rules out, or is taken first by `HandBackBackfill`. The code's matching step is the backfill in `recordHandBack` (`internal/app/handback.go:154-175`), which runs before any new report is listed. This mutant is not evidence that `HandBackSafety` can fail; the mutant that drops the hand-back op-id refusal from the same action is (it violates `HandBackSafety` in `EpicLifecycle.cfg`). The guard stays: it states the code's order, and a later change that lets `hand-back.json` lead the lifecycle at a later Seq would make it load-bearing.
 
+
+## Performance: deduplicated configurations and a pooled runner
+
+Measured on a 15-core Apple M5 Pro, 24 GB RAM, macOS arm64. The machine was shared with unrelated work during these runs (load average 16-34 on 15 cores), so the absolute wall-clock numbers move by tens of percent between runs; the state counts do not.
+
+### epic-lifecycle: 498s -> 31s
+
+Before (`a9a27b7e`, 9 configurations run one after another, `-workers 4`, JBR 21.0.10, `OffHeapDiskFPSet`): 498s wall. The costs were `EpicLifecycleMultiOpen` 135s / 13.7M distinct, `EpicLifecycleDelivery` 132s / 3.66M, `EpicLifecycleDeliveryPlanB` 86s / 3.78M, `EpicLifecycleSlots` 56s / 6.15M, `EpicLifecycleHandBackSeq3` 39s / 1.94M, `EpicLifecycleDeliveryRework` 20s / 0.83M, `EpicLifecycle` 12s, `EpicLifecycleGrant` 3s, `EpicLifecycleChart` under 1s (about 30M distinct states in all).
+
+After (this tree, 11 configurations, 5 at a time with 3 workers each, Temurin 25.0.5 LTS, `MSBDiskFPSet`): 30.7s wall inside `check.sh` (31.11s for the command line the DONE WHEN line times), a 16x reduction, over 4.0M distinct states.
+
+| Configuration | Distinct | Generated | Seconds |
+| --- | ---: | ---: | ---: |
+| `EpicLifecycleDeliveryNoOpClose` | 830,512 | 3,303,543 | 27.5 |
+| `EpicLifecycleDeliveryRework` | 825,394 | 2,758,721 | 30.2 |
+| `EpicLifecycleDelivery` | 619,401 | 1,934,837 | 20.6 |
+| `EpicLifecycleHandBackSeq3` | 441,853 | 1,479,010 | 23.8 |
+| `EpicLifecycleSlots` | 439,638 | 1,574,218 | 11.1 |
+| `EpicLifecycle` | 364,326 | 1,135,291 | 13.7 |
+| `EpicLifecycleDeliveryTwoHandBacks` | 193,104 | 600,377 | 6.6 |
+| `EpicLifecycleMultiOpen` | 111,792 | 287,576 | 3.9 |
+| `EpicLifecycleGrant` | 111,136 | 342,771 | 3.9 |
+| `EpicLifecycleDeliveryPlanB` | 72,969 | 182,738 | 4.3 |
+| `EpicLifecycleChart` | 1,793 | 4,439 | 1.5 |
+| **Total** | **4,011,918** | **13,603,521** | |
+
+### What changed
+
+1. **One axis per configuration.** The base configurations each turned on most orthogonal axes at once: links, attention keeps, unkeyed closes, rework, amendments and delivery were on in most of them, and each of the four delivery configurations carried the whole delivery flow again. The same open/close/hand-back transition was therefore explored as the product of those axes in several configurations. Each configuration now carries the axes its header comment names and turns the others off, and every axis the 9 had is still on somewhere: two amendments across three revisions and a close presented at a stale work epoch in `EpicLifecycleDelivery`, the unkeyed close at a stale epoch in `EpicLifecycleDeliveryNoOpClose`, rework interleaved with an amendment in `EpicLifecycleDeliveryRework`, and stranger sessions with slot leases in `EpicLifecycleSlots`. Two configurations were added to hold axes the old delivery configurations had combined: `EpicLifecycleDeliveryNoOpClose` and `EpicLifecycleDeliveryTwoHandBacks`. Two products the 9 configurations had are left out on purpose, because each costs more than the whole suite: strangers with links and slot leases (296s) and three revisions with delivery and rework (176s).
+2. **One property formula per configuration.** TLC evaluates every formula listed under `PROPERTY` separately over every state, and 57% of the base suite's time went to those per-state property evaluations. The properties are unchanged as formulas; the spec now groups them into `FreezeActionProps`, `LifecycleActionProps`, `GrantActionProps` and `DeliveryActionProps`, and each cfg lists the one group it used to spell out (19 names become 1 in the delivery configs). TLC still reports the failing conjunct by name (`Action property HandBackFrozenAfterFence is violated`), so a falsifying mutation names the same property as before. Expanded, the set of property names is identical to the base suite's union (19 names, none added or dropped), and each configuration checks the same names it listed before the grouping.
+3. **Runtime and fingerprint set.** `formal/lib/tlc.sh` picks the highest Java it knows of (25 here) and uses TLC's default `MSBDiskFPSet` there, where it works, and `OffHeapDiskFPSet` on Java 21 and older, where `MSBDiskFPSet` throws, with a 2 GiB default direct-memory budget for the whole pool divided across its jobs and a floor of 256 MiB each (`TLC_DIRECT_MB` overrides the budget). `JAVA_BIN` overrides the runtime choice.
+4. **Bounded parallel pool.** `check.sh` runs the configurations in a pool sized from the CPU count (`ceil(cpus/3)` at 3 workers each for epic-lifecycle; measured against 11x1, 5x3, 3x5, 2x7, 6x2 and 8x2), longest configurations in the first wave, with a per-configuration wall-clock budget that fails the run instead of hanging, and a timeout or error status that reaches the exit code instead of being swallowed. Each job gets its own working directory and `java.io.tmpdir`. The scripts run under the stock macOS `/bin/bash` 3.2.
+
+### Mutation parity
+
+Each guard was removed from a scratch copy of `EpicLifecycle.tla`. The 11 caught mutants were run in one configuration per side, the one that owns the axis, and the stale-epoch mutant was also run against all 11 configurations of this tree. The 8 that pass were run against the whole of both suites. 11 were caught by this tree, and each of those 11 was caught by the base suite too, by the same invariant or property name; the other 8 pass in both suites, so no guard that the base suite caught went uncaught here. No mutant was caught by the base suite alone.
+
+| Guard removed | This suite (violated property) | Base suite |
+| --- | --- | --- |
+| `HandBackListInLifecycle`: hand-back op-id refusal | `HandBackSafety` | caught |
+| `HandBackFirstStore`: `~closingFence` | `HandBackFrozenAfterFence` | caught |
+| `GrantAmend`: `~closingFence` | `NoAmendAfterCloseBegan` | caught |
+| `DeliveryClaim`: landed-identity refusal | `ClaimHeldBound` | caught |
+| `DeliveryClaim`: `~pubInFlight` | `NoReplacementWhileUnresolved` | caught |
+| `CloseStartNoOp`: `PinMatches(s, p)` | `ClosePinHonored` | caught |
+| `CloseStartNoOp`: the work-epoch conjunct (`we = workEpoch \/ we = OpEpoch`) | `NoStaleEpochClose` (in `EpicLifecycleDeliveryNoOpClose`) | caught |
+| `KeepAttention`: `~closingFence` | `NoAttentionAfterCloseFence` | caught |
+| `OpenStartNew`: `AdoptFresh(op) = {}` | `AtMostOneSessionPerOpenOp` | caught |
+| `BeginRework`: `~closingFence` | `ReworkFrozenAfterFence` | caught |
+| `ObserveLanded`: `remoteOutcome = "accepted"` | `NoReleaseWhileOutcomeUnknown` | caught |
+| `CloseStartNoOp`: the close-target conjunct `(s = PrimarySession /\ closingFence) \/ (HandBackNotReworked(s) /\ HandBackRevCurrent(s))` (removed whole) | passes | passes |
+| `ManualLinkSession`: `lcState[s] # "closed"` | passes | passes |
+| `ReviveAcquireAndCheck`: `lcState[s] # "closed"` | passes | passes |
+| `KeepAttention`: `lcState[PrimarySession] # "closed"` | passes | passes |
+| `Escalate`: `~closingFence` | passes | passes |
+| `RemoteAccept`: `remoteOutcome = "pending"` | passes | passes |
+| `CommitRework`: `~closingFence` | passes | passes |
+| `DispatchFence`: `~closingFence` | passes | passes |
+
+The second group is a gap the base suite already had: removing those 8 guards leaves both suites green, so neither suite can tell whether the guard is load-bearing. It does not mean the states those actions cover are unreachable — probes reach pre-states after `BeginRework`, after `CloseFence` into `CloseCrashMidOp`, and after `RemoteReject` (the pre-state of `RemoteAccept`, with `remoteOutcome = "rejected"`) — so the guards are unwitnessed at these bounds rather than redundant. They are recorded here, not claimed as covered.
+
+### The other four suites
+
+`formal/lib/tlc.sh` is shared by all five `check.sh` scripts; the same runner changes (pool, workers from the CPU count, timeout, per-config output) apply to each.
+
+| Suite | Before | After |
+| --- | --- | --- |
+| `formal/adopt-lease-fencing/check.sh` | 31m04s (AdoptLease alone, `-workers 1`, JBR 21) | 335s at `-workers 13`, Temurin 25; same 30,620,409 distinct states. 287s in a quieter run on the same machine |
+| `formal/doorbell-confirm/check.sh` | 164s serial (in-adapter 144s, codex 13s, too-wide 6s, chart 1s) | 50s for all 5 configurations (in-adapter 50s, codex 22s, too-wide 10s, stealth 3s, chart 2s, run at once) |
+| `formal/hub-bell/check.sh` | 83s serial (hub-bell 46s, project 35s, quiet 1s, two-entries 1s) | 49s for the 4 configurations and 7 negative controls (hub-bell 48s, project 42s, two-entries 4s, quiet 3s, run at once); the 7 controls still fail their named properties as designed |
+| `formal/hub-inbox/check.sh` | under 1s | 1.3s |
+
+`make check` (the repository test suite) passes on this tree: 1378 tests passed, 21 skipped, 0 failed.
