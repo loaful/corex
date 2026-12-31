@@ -899,7 +899,12 @@ func (s Store) AppendSeatEvent(ctx context.Context, hub string, e JournalEntry) 
 		}
 		if e.NoteKey != "" && x.NoteKey == e.NoteKey {
 			// The same note again: the journal keeps one line per key, and
-			// the retry is told where the line it wrote is.
+			// the retry is told where the line it wrote is. A readable frame
+			// is no durable receipt yet: the line is flushed before the
+			// caller is told it is kept, as the append does.
+			if err := flushJournal(f); err != nil {
+				return 0, err
+			}
 			return x.Seq, nil
 		}
 	}

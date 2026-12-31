@@ -656,8 +656,14 @@ func (e Env) TakeTask(ctx context.Context, getenv func(string) string, r TaskTak
 			if n := len(res.Request.Epics); n > 0 {
 				session = res.Request.Epics[0]
 			}
+			// The take's own identity: the taker record this take wrote, and
+			// no Epic's ownership revision.
+			at := e.Now().UTC()
+			if t, ok, terr := e.Store.TaskTaker(scope.hubDir, r.Seq); terr == nil && ok && !t.At.IsZero() {
+				at = t.At
+			}
 			err = e.noteSeatEvent(ctx, hub, session, store.Change{Event: eventSeatTaken, ToSeat: from.Seat, FromSeat: me.seat, HubSeq: r.Seq,
-				NoteKey: seatTakenKey(from.Seat, me.seat, r.Seq)})
+				NoteKey: taskTakenKey(r.Seq, from.Seat, me.seat, at)})
 		}
 		if err != nil {
 			fmt.Fprintf(Diagnostics, "tell %s that %s took hub:%d over: %v\n", from.name(), me.name(), r.Seq, err)

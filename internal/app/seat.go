@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"strconv"
+	"time"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/store"
@@ -154,14 +155,23 @@ const (
 // transfer's note is the same note.
 func (e Env) noteSeatTaken(ctx context.Context, hub core.HubKey, session string, from, to core.Seat, rev int64) error {
 	return e.noteSeatEvent(ctx, hub, session, store.Change{Kind: store.JournalSeat, Event: eventSeatTaken,
-		ToSeat: from, FromSeat: to, NoteKey: seatTakenKey(from, to, rev)})
+		ToSeat: from, FromSeat: to, NoteKey: seatTakenKey(session, from, to, rev)})
 }
 
-// seatTakenKey is the stable identity of the note that an Epic moved from seat
-// from to seat to: the ownership transfer rev makes two transfers between the
-// same seats two notes, and the recovery of one transfer the same note.
-func seatTakenKey(from, to core.Seat, rev int64) string {
-	return eventSeatTaken + "|" + string(from) + "|" + string(to) + "|" + strconv.FormatInt(rev, 10)
+// seatTakenKey is the stable identity of the note that the Epic session moved
+// from seat from to seat to: the ownership transfer rev makes two transfers
+// between the same seats two notes, the recovery of one transfer the same
+// note, and the Epic names whose transfer it is — two Epics of one Hub count
+// their transfers apart.
+func seatTakenKey(session string, from, to core.Seat, rev int64) string {
+	return eventSeatTaken + "|epic|" + session + "|" + string(from) + "|" + string(to) + "|" + strconv.FormatInt(rev, 10)
+}
+
+// taskTakenKey is the stable identity of the note that the result of the task
+// seq moved from seat from to seat to at at: a task's own namespace, its
+// occurrence the take that took it over.
+func taskTakenKey(seq int64, from, to core.Seat, at time.Time) string {
+	return eventSeatTaken + "|task|" + strconv.FormatInt(seq, 10) + "|" + strconv.FormatInt(at.UTC().UnixNano(), 10) + "|" + string(from) + "|" + string(to)
 }
 
 // seatMessageKey is the stable identity of the note that an inbox entry of seq

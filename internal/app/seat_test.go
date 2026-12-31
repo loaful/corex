@@ -354,3 +354,43 @@ func TestAChannelTransferIsToldEachTime(t *testing.T) {
 		t.Errorf("the channel seat was told of %d transfers, want 2: %+v", told, w.Changes)
 	}
 }
+
+// Two Epics of one Hub count their ownership transfers apart: a transfer of
+// one is never taken for a transfer of the other, though the seats and the
+// transfer count are the same.
+func TestATransferOfAnotherEpicIsTold(t *testing.T) {
+	e, key, hub, _ := channelSeatWorld(t)
+	ctx := context.Background()
+	hubKey := core.NewHubKey(fakeServer, hub)
+	other := core.SessionKey{Server: key.Server, SessionID: "session:other"}
+	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: other.SessionID, Server: key.Server, Hub: hubKey, PersonalHandle: "claude-09", State: store.EpicOpened}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.PutLink(core.Link{Hub: hubKey, Personal: core.SessionKey{Server: fakeServer, SessionID: "session:p"},
+		PreferredPersonal: "claude-09", Epic: other, CreatedBy: "claude-09", CreatedAt: e.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{key.SessionID, other.SessionID} {
+		if _, err := e.TakeEpic(ctx, noEnv, TakeRequest{Hub: hub, Session: s, Force: true, Asked: "let notes own it"}); err != nil {
+			t.Fatalf("take %s by the channel seat: %v", s, err)
+		}
+		if _, err := takeAs(t, e, "claude-09", TakeRequest{Hub: hub, Session: s, Force: true, Asked: "claude-09 takes it back"}); err != nil {
+			t.Fatalf("take %s back by the pane: %v", s, err)
+		}
+	}
+	w, err := e.WatchHub(ctx, noEnv, HubWatchRequest{Hub: hub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	told := map[string]int{}
+	for _, c := range w.Changes {
+		if c.Event == eventSeatTaken && c.ToSeat == core.ChannelSeat("notes") {
+			told[c.Session]++
+		}
+	}
+	for _, s := range []string{key.SessionID, other.SessionID} {
+		if told[s] != 1 {
+			t.Errorf("the channel seat was told of %d transfers of %s, want 1: %+v", told[s], s, w.Changes)
+		}
+	}
+}
