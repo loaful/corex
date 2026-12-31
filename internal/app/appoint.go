@@ -152,7 +152,7 @@ type AppointResult struct {
 // has none any more: only the user, and a personal agent that relays their
 // words, do.
 func appointer(op Operator, verb, project, asked string) error {
-	if !op.User() && !op.Personal() {
+	if !op.User() && !op.Seated() {
 		return refusal(fault.PermissionDenied, "refused", "a project gets and loses its Coordinator on the user's word, from their terminal or through a personal agent of the Hub").
 			WithHint("tell the user what to run in a terminal: corex project " + verb + " " + shellQuote(project))
 	}

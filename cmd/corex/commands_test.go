@@ -466,8 +466,6 @@ func TestEpicReviveCommands(t *testing.T) {
 		spec.Guard != cli.GuardOperator || !slices.Equal(spec.Roles, []string{"operator"}) {
 		t.Errorf("epic revive's spec: %+v", spec)
 	}
-	t.Setenv("ME_LANE", "delegated")
-	check(t, []want{{[]string{"epic", "revive", s}, 6, "guard_denied"}})
 }
 
 // epic open --goal - pipes the contract in on stdin, whole up to one byte
@@ -704,15 +702,14 @@ func TestEpicListAndShowOutsideRex(t *testing.T) {
 		{[]string{"epic", "show"}, 2, "usage"},
 		{[]string{"epic", "show", s}, 2, "usage"},
 	})
-	// The delegated lane, in a headless agent's session or with no agent.
-	t.Setenv("ME_LANE", "delegated")
-	for _, session := range []string{"headless", ""} {
-		t.Setenv("CLAUDE_CODE_SESSION_ID", session)
-		check(t, []want{
-			{[]string{"epic", "list", "--personal", "pi-01"}, 6, "guard_denied"},
-			{[]string{"epic", "show", s}, 6, "guard_denied"},
-		})
-	}
+	// A harness session no hook adopted reads what a shell reads: the
+	// environment names no plane, and the records name none above it.
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "headless")
+	check(t, []want{
+		{[]string{"epic", "list", "--personal", "pi-01"}, 3, "permission_denied"},
+		{[]string{"epic", "show", s}, 2, "usage"},
+	})
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 }
 
 // Every list command takes --limit, --cursor, and --fields, declared once

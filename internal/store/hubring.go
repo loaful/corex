@@ -113,7 +113,12 @@ type HubRing struct {
 	DedupeKey  string      `json:"dedupe_key"`
 	Suppressed string      `json:"suppressed,omitempty"`
 	Sends      []RingSend  `json:"sends,omitempty"`
-	ShownAt    time.Time   `json:"shown_at,omitzero"`
+	// Seat is the channel seat the ring told through the Hub's journal
+	// (SeatedAt when it did): a channel seat has no mailbox and no pane, and
+	// is heard when the event is kept.
+	Seat     core.Seat `json:"seat,omitempty"`
+	SeatedAt time.Time `json:"seated_at,omitzero"`
+	ShownAt  time.Time `json:"shown_at,omitzero"`
 }
 
 // State is r's state: suppressed, else its last send's (attempted while it
@@ -122,6 +127,8 @@ func (r HubRing) State() string {
 	switch {
 	case r.Suppressed != "":
 		return RingSuppressed
+	case !r.SeatedAt.IsZero():
+		return RingDelivered
 	case len(r.Sends) == 0:
 		return RingNone
 	}

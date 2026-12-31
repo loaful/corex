@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,61 +22,109 @@ func sweep(t *testing.T, e Env, hub core.HubKey, n int) {
 	}
 }
 
-// A desktop notice counts as shown only once the desktop took it: one that
-// failed, or that COREX_NO_DESKTOP turned off, stays owed, for a closed Epic
-// too, and the record says shown only afterwards, so a crash between the two
-// shows twice and never leaves an entry recorded and unshown.
+// An entry nobody heard is not shown on the user's desktop, an Epic open or
+// closed: the desktop is one human endpoint among the seats, and what waits
+// for the human is the human queue's (the delivery slot). The entry waits in
+// the Hub's inbox (HubWaits) while its Epic is open, and its ring is
+// suppressed, ringing nobody, when its Epic closes.
+func TestAnEntryNobodyHeardIsShownNothingOnTheDesktop(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "open", true: "closed"}[closed], func(t *testing.T) {
+			e, key, hub, _ := ownerWorld(t, "")
+			ctx := context.Background()
+			openRingStore(t, e, hub)
+			x := ringRow(t, e, key, hub, "nobody")
+			if closed {
+				closeLifecycle(t, e, key)
+			}
+			tries := 0
+			e.Notify = func(Location, string, string) error {
+				tries++
+				return errors.New("notification center is not running")
+			}
+			o, err := e.ringFresh(ctx, x)
+			if err != nil {
+				t.Fatalf("ring: %v", err)
+			}
+			sweep(t, e, x.HubKey, 2)
+			if tries != 0 {
+				t.Errorf("the desktop was told %d times of an entry nobody heard", tries)
+			}
+			r, _, err := e.Store.HubRing(x.HubKey, x.Seq, x.DedupeKey)
+			if err != nil || !r.ShownAt.IsZero() {
+				t.Fatalf("ring %+v %v: want no notice recorded", r, err)
+			}
+			waits, err := e.Store.HubWaits(x.HubKey)
+			if want := map[bool][]int64{false: {x.Seq}, true: nil}[closed]; err != nil || !slices.Equal(waits, want) {
+				t.Fatalf("waiting %v %v, want %v", waits, err, want)
+			}
+			if closed {
+				if o.Status != ringSuppressed || o.Route != routeEpicClosed || r.Suppressed != store.RingEpicClosed {
+					t.Errorf("a closed Epic's unheard entry: %+v, ring %+v; want suppressed", o, r)
+				}
+				return
+			}
+			if o.Status != ringWaiting || o.Route != routeNoLiveOwner {
+				t.Errorf("ring %+v, want waiting on no_live_owner", o)
+			}
+		})
+	}
+}
+
+// A desktop notice that is the desktop's own (an entry for nobody) counts as
+// shown only once the desktop took it: one that failed, or that
+// COREX_NO_DESKTOP turned off, stays owed and the next sweep tries again, and
+// the record says shown only afterwards, so a crash between the two shows
+// twice and never leaves an entry recorded and unshown.
 func TestADesktopNoticeNotShownStaysOwed(t *testing.T) {
 	for name, refusal := range map[string]error{"failed": errors.New("notification center is not running"), "turned off": errDesktopOff} {
-		for _, closed := range []bool{false, true} {
-			t.Run(name+map[bool]string{false: ", open", true: ", closed"}[closed], func(t *testing.T) {
-				e, key, hub, _ := ownerWorld(t, "")
-				ctx := context.Background()
-				openRingStore(t, e, hub)
-				x := ringRow(t, e, key, hub, "owed")
-				if closed {
-					closeLifecycle(t, e, key)
+		t.Run(name, func(t *testing.T) {
+			e, _, hub, _ := ownerWorld(t, "")
+			ctx := context.Background()
+			openRingStore(t, e, hub)
+			x, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{
+				HubKey: core.NewHubKey(fakeServer, hub), Kind: store.InboxNotice, Subject: "a note",
+				Body: "It waits.", DedupeKey: "note:" + name,
+			}, e.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			tries := 0
+			e.Notify = func(Location, string, string) error { tries++; return refusal }
+			_, err = e.ringFresh(ctx, x)
+			if (err != nil) != (refusal != errDesktopOff) {
+				t.Errorf("ring while the desktop is %s: %v", name, err)
+			}
+			sweep(t, e, x.HubKey, 2)
+			r, _, err := e.Store.HubRing(x.HubKey, x.Seq, x.DedupeKey)
+			if err != nil || !r.ShownAt.IsZero() || r.Suppressed != "" || tries != 3 {
+				t.Fatalf("after %d refused notices: %+v %v; want it owed", tries, r, err)
+			}
+			if waits, err := e.Store.HubWaits(x.HubKey); err != nil || !slices.Equal(waits, []int64{x.Seq}) {
+				t.Fatalf("waiting %v %v", waits, err)
+			}
+			shown := 0
+			e.Notify = func(Location, string, string) error {
+				shown++
+				if r, _, err := e.Store.HubRing(x.HubKey, x.Seq, x.DedupeKey); err != nil || !r.ShownAt.IsZero() {
+					t.Errorf("recorded as shown before it is: %+v %v", r, err)
 				}
-				tries := 0
-				e.Notify = func(Location, string, string) error { tries++; return refusal }
-				_, err := e.ringFresh(ctx, x)
-				if (err != nil) != (refusal != errDesktopOff) {
-					t.Errorf("ring while the desktop is %s: %v", name, err)
-				}
-				sweep(t, e, x.HubKey, 2)
-				r, _, err := e.Store.HubRing(x.HubKey, x.Seq, x.DedupeKey)
-				if err != nil || !r.ShownAt.IsZero() || r.Suppressed != "" || tries != 3 {
-					t.Fatalf("after %d refused notices: %+v %v; want it owed", tries, r, err)
-				}
-				if waits, err := e.Store.HubWaits(x.HubKey); err != nil || !slices.Equal(waits, []int64{x.Seq}) {
-					t.Fatalf("waiting %v %v", waits, err)
-				}
-				shown := 0
-				var at Location
-				e.Notify = func(pane Location, _, _ string) error {
-					shown++
-					at = pane
-					if r, _, err := e.Store.HubRing(x.HubKey, x.Seq, x.DedupeKey); err != nil || !r.ShownAt.IsZero() {
-						t.Errorf("recorded as shown before it is: %+v %v", r, err)
-					}
-					return nil
-				}
-				sweep(t, e, x.HubKey, 2)
-				if shown != 1 {
-					t.Fatalf("shown %d times once the desktop works, want 1", shown)
-				}
-				// A closed Epic has no pane to lead to.
-				if want := map[bool]string{false: "block:o", true: ""}[closed]; at.Block != want {
-					t.Errorf("the notice leads to %q, want %q", at.Block, want)
-				}
-			})
-		}
+				return nil
+			}
+			sweep(t, e, x.HubKey, 2)
+			if shown != 1 {
+				t.Fatalf("shown %d times once the desktop works, want 1", shown)
+			}
+			if waits, err := e.Store.HubWaits(x.HubKey); err != nil || len(waits) != 0 {
+				t.Fatalf("still waiting: %v %v", waits, err)
+			}
+		})
 	}
 }
 
 // An entry that waits holds back none after it: a later one of an owned Epic
 // rings, the sweep reads neither again but the waiting one, and that one
-// rings its owner once it has one.
+// rings its owner once it has one. An entry nobody heard is shown nothing.
 func TestAWaitingEntryHoldsBackNoneAfterIt(t *testing.T) {
 	e, key, hub, _ := ownerWorld(t, "claude-09")
 	shown := onDesktop(&e)
@@ -90,8 +137,8 @@ func TestAWaitingEntryHoldsBackNoneAfterIt(t *testing.T) {
 	waiting := ringRow(t, e, other, hub, "nobody's")
 	rung := ringRow(t, e, key, hub, "owned")
 	sweep(t, e, hubKey, 2)
-	if a, b := hubRings(t, e, "claude-09"), hubRings(t, e, "claude-05"); a != 1 || b != 0 || len(*shown) != 1 {
-		t.Fatalf("rings %d and %d, shown %q; want the owned entry rung and the other shown", a, b, *shown)
+	if a, b := hubRings(t, e, "claude-09"), hubRings(t, e, "claude-05"); a != 1 || b != 0 || len(*shown) != 0 {
+		t.Fatalf("rings %d and %d, shown %q; want the owned entry rung and the other waiting, shown nothing", a, b, *shown)
 	}
 	m, _, err := e.Store.HubRingMeta(hubKey)
 	if waits, werr := e.Store.HubWaits(hubKey); err != nil || werr != nil || m.SettledThrough != rung.Seq || !slices.Equal(waits, []int64{waiting.Seq}) {
@@ -99,7 +146,7 @@ func TestAWaitingEntryHoldsBackNoneAfterIt(t *testing.T) {
 	}
 	setOwner(t, e, other, "claude-05")
 	sweep(t, e, hubKey, 2)
-	if a, b := hubRings(t, e, "claude-09"), hubRings(t, e, "claude-05"); a != 1 || b != 1 || len(*shown) != 1 {
+	if a, b := hubRings(t, e, "claude-09"), hubRings(t, e, "claude-05"); a != 1 || b != 1 || len(*shown) != 0 {
 		t.Fatalf("under its owner: rings %d and %d, shown %q", a, b, *shown)
 	}
 	if waits, err := e.Store.HubWaits(hubKey); err != nil || len(waits) != 0 {
@@ -107,26 +154,38 @@ func TestAWaitingEntryHoldsBackNoneAfterIt(t *testing.T) {
 	}
 }
 
-// An entry nobody heard when its Epic closes is shown once and rings nobody,
-// an owner that arrives later included; one shown before is not shown again.
-func TestAClosedEpicsUnheardEntryIsShownOnceAndRingsNobody(t *testing.T) {
+// An entry nobody heard when its Epic closes is suppressed: it rings nobody,
+// an owner that arrives later included, is shown nothing on the desktop, and
+// no longer waits.
+func TestAClosedEpicsUnheardEntryIsSuppressedAndRingsNobody(t *testing.T) {
 	e, key, hub, _ := ownerWorld(t, "claude-09")
 	shown := onDesktop(&e)
 	openRingStore(t, e, hub)
 	back := seedOf(recordOf(t, e, "claude-09"))
 	release(t, e, "claude-09")
-	x := ringRow(t, e, key, hub, "shown before")
-	sweep(t, e, x.HubKey, 1)
-	ringRow(t, e, key, hub, "unheard")
+	waited := ringRow(t, e, key, hub, "waited")
+	sweep(t, e, waited.HubKey, 1)
+	if waits, err := e.Store.HubWaits(waited.HubKey); err != nil || !slices.Equal(waits, []int64{waited.Seq}) {
+		t.Fatalf("an unheard entry of an open Epic waits: %v %v", waits, err)
+	}
+	unheard := ringRow(t, e, key, hub, "unheard")
 	closeLifecycle(t, e, key)
-	sweep(t, e, x.HubKey, 2)
+	sweep(t, e, waited.HubKey, 2)
 	put(t, e, back)
-	sweep(t, e, x.HubKey, 1)
+	sweep(t, e, waited.HubKey, 1)
 	if n := hubRings(t, e, "claude-09") + hubRings(t, e, "claude-05"); n != 0 {
 		t.Errorf("a closed Epic's entries rang %d times", n)
 	}
-	if len(*shown) != 2 || !strings.Contains((*shown)[0], "hub:1") || !strings.Contains((*shown)[1], "hub:2") {
-		t.Errorf("shown %q; want each entry once", *shown)
+	if len(*shown) != 0 {
+		t.Errorf("shown %q; want nothing", *shown)
+	}
+	for _, x := range []store.HubInboxEntry{waited, unheard} {
+		if r := ringRecord(t, e, x); r.Suppressed != store.RingEpicClosed || !r.ShownAt.IsZero() {
+			t.Errorf("entry %d's ring %+v; want suppressed, shown nothing", x.Seq, r)
+		}
+	}
+	if waits, err := e.Store.HubWaits(waited.HubKey); err != nil || len(waits) != 0 {
+		t.Errorf("a closed Epic's entries still wait: %v %v", waits, err)
 	}
 }
 
@@ -262,8 +321,13 @@ func TestARingStoreOfV170IsReadAsItIs(t *testing.T) {
 	if n := hubRings(t, e, "claude-09") + hubRings(t, e, "claude-05"); n != 1 {
 		t.Errorf("%d rings after the upgrade, want the old one alone", n)
 	}
-	if len(*shown) != 1 || !strings.Contains((*shown)[0], "hub:4") {
-		t.Errorf("shown %q, want entry %d alone", *shown, unheard.Seq)
+	// The entry nobody heard waits in the inbox, and is shown nothing on the
+	// desktop: what waits for the human is the human queue's.
+	if len(*shown) != 0 {
+		t.Errorf("shown %q, want nothing", *shown)
+	}
+	if waits, err := e.Store.HubWaits(hubKey); err != nil || !slices.Equal(waits, []int64{unheard.Seq}) {
+		t.Errorf("waiting %v %v, want entry %d alone", waits, err, unheard.Seq)
 	}
 }
 

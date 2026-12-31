@@ -239,7 +239,11 @@ func TestALateTaskIsToldOnce(t *testing.T) {
 }
 
 // A click on the notice of a late task leads to the Coordinator that has not
-// taken it up, whether its sender hears of it, is the user, or has left.
+// taken it up, whether its sender hears of it or is the user. One whose
+// sender has left names the agent that took the task over, a Coordinator that
+// holds a project and is no one a message by handle reaches: the entry waits
+// in the inbox, shown nothing on the desktop (the human queue's delivery slot
+// picks who is told).
 func TestTheNoticeOfALateTaskLeadsToItsCoordinator(t *testing.T) {
 	for _, sender := range []string{"an agent that hears", "an agent that left", "the user"} {
 		t.Run(sender, func(t *testing.T) {
@@ -268,7 +272,14 @@ func TestTheNoticeOfALateTaskLeadsToItsCoordinator(t *testing.T) {
 			w.procs.Wait()
 			mu.Lock()
 			defer mu.Unlock()
-			if want := []string{recordOf(t, w.e, coord.Agent.Handle).BlockID}; !slices.Equal(panes, want) {
+			want := []string{recordOf(t, w.e, coord.Agent.Handle).BlockID}
+			if sender == "an agent that left" {
+				want = nil
+				if waits, err := w.e.Store.HubWaits(noticeHub(w.hub)); err != nil || len(waits) == 0 {
+					t.Errorf("the late task waits in the inbox: %v %v", waits, err)
+				}
+			}
+			if !slices.Equal(panes, want) {
 				t.Errorf("the notices lead to %q, want %q", panes, want)
 			}
 		})

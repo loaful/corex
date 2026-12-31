@@ -104,6 +104,12 @@ type EpicLifecycle struct {
 	Project           string      `json:"desk,omitempty"`
 	PersonalHandle    core.Handle `json:"personal_handle,omitempty"`
 	PersonalSessionID string      `json:"personal_session_id,omitempty"`
+	// Seat is the seat that owns the Epic: pane:<handle> for the personal
+	// agent PersonalHandle names, channel:<id> for a registered endpoint,
+	// which has no pane agent and no handle (PersonalHandle stays empty).
+	// Empty for a record an earlier version wrote, whose owner is the pane
+	// agent of PersonalHandle.
+	Seat core.Seat `json:"seat,omitempty"`
 	// For is the task the Epic was opened for, its number in the Hub's inbox
 	// (epic open --for), which is answered once its last Epic is closed; 0 for
 	// none.
@@ -448,6 +454,9 @@ type EpicOpRecord struct {
 	For               int64       `json:"for,omitempty"`
 	PersonalHandle    core.Handle `json:"personal_handle"`
 	PersonalSessionID string      `json:"personal_session_id"`
+	// Seat is the seat the open was for, when it was a channel seat: an
+	// endpoint has no handle, and its Epic is the endpoint's.
+	Seat core.Seat `json:"seat,omitempty"`
 	// LeadBlock is the lead's pane; its key keeps the name records were
 	// written under.
 	LeadBlock string `json:"orchestrator_block,omitempty"`

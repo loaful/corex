@@ -58,7 +58,7 @@ func messageKey(opID string) string { return "message:" + opID }
 // messageOwner is who a message is for: the project or the agent it names, or
 // nobody, for an answer to the user.
 func messageOwner(x store.HubInboxEntry) epicOwner {
-	return recordedOwner(x.HubKey, x.Project, x.To, x.At)
+	return recordedOwner(x.HubKey, x.Project, x.To, x.ToSeat, x.At)
 }
 
 // messageHearer is messageOwner for a ring. An answer to an agent is for the
@@ -116,7 +116,7 @@ func (e Env) SendToProject(ctx context.Context, op Operator, r ProjectSendReques
 	if !found {
 		d = core.Project{Hub: scope.hubDir, Name: r.Project}
 	}
-	x := store.HubInboxEntry{Project: d.Name, Body: r.Body, Asked: r.Asked, Informs: r.Informs, By: op.By()}
+	x := store.HubInboxEntry{Project: d.Name, Body: r.Body, Asked: r.Asked, Informs: r.Informs, By: op.By(), FromSeat: op.Seat()}
 	sent, replayed, err := e.sentBefore(scope.hubDir, x, r.OpID)
 	if err != nil {
 		return ProjectSendResult{}, err
@@ -190,7 +190,7 @@ func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got sto
 	if err != nil {
 		return res, err
 	}
-	x := store.HubInboxEntry{Project: to.Project.Name, To: to.Handle, Body: r.Body, InReplyTo: got.Seq, By: op.By()}
+	x := store.HubInboxEntry{Project: to.Project.Name, To: to.Handle, ToSeat: to.seat(), Body: r.Body, InReplyTo: got.Seq, By: op.By(), FromSeat: op.Seat()}
 	if op.Personal() {
 		if err := e.refuseOffProject(*op.Agent, "answers no message"); err != nil {
 			return res, err
@@ -214,7 +214,7 @@ func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got sto
 		}
 		// It went where it went, whoever has the handle now, in the form it was kept
 		// in.
-		x.Project, x.To, x.OnTheWay, x.Reply = sent.Project, sent.To, sent.OnTheWay, sent.Reply
+		x.Project, x.To, x.ToSeat, x.OnTheWay, x.Reply = sent.Project, sent.To, sent.ToSeat, sent.OnTheWay, sent.Reply
 	} else if err := e.refuseSettled(dir, got.Seq); err != nil {
 		return res, err
 	}

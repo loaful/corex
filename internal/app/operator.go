@@ -9,6 +9,7 @@ import (
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/fsutil"
+	"github.com/loaful/corex/internal/store"
 )
 
 // The Operator is the one principal corex takes commands of the user's from:
@@ -26,17 +27,13 @@ import (
 //     Epic.
 //  3. No agent on record: a shell outside Rex or in a Rex pane with no live
 //     agent, or a harness session no hook adopted (a Desktop app's agent)
-//     outside any agent's pane; never in the delegated lane (laneMarker),
-//     and with no live agent above it. Harness tells the two apart: a
-//     harness that names no session of its own is found in the process tree
-//     (harnessAncestor), so its command is never taken for the user's.
+//     outside any agent's pane, and with no live agent above it. Harness
+//     tells the two apart: a harness that names no session of its own is
+//     found in the process tree (harnessAncestor), so its command is never
+//     taken for the user's.
 //
-// A record in the delegated lane is refused under every rule. A marker the
-// environment holds is not the record: a live personal agent that inherited
-// one stays personal.
-//
-// It is decided from the adapter's records, the environment's session and
-// lane variable, and this process's ancestors alone, before any Rex
+// It is decided from the adapter's records, the environment's session
+// variable, and this process's ancestors alone, before any Rex
 // or amq I/O, so the refusal of a caller is the same inside Rex and out,
 // and does not wait on, or hide behind, a missing dependency. Nothing reads
 // the command line.
@@ -46,8 +43,17 @@ import (
 // Operator is a caller the allowlist admits.
 type Operator struct {
 	// Agent is the live agent the command runs as (rules 1 and 2); nil for
-	// the user (rule 3).
+	// the user (rule 3) and for an endpoint's seat (rule 2 of the seat
+	// order, see Endpoint).
 	Agent *agent
+	// Endpoint is the registered endpoint whose bound process the command
+	// descends from, when no pane's agent does: a seat of the Hub it was
+	// registered for, evaluated as a personal seat of that Hub (channel:<id>).
+	Endpoint *store.Endpoint
+	// HubDir is the Hub directory the seat is linked to: a pane personal
+	// agent's session's Hub, or the Hub an endpoint is registered for. Empty
+	// for the user and for a seat linked to no Hub.
+	HubDir string
 	// Harness is the kind of the harness no hook adopted that runs the
 	// command (a Desktop app's agent, a headless session); "" for none.
 	Harness core.Kind
@@ -57,19 +63,77 @@ type Operator struct {
 }
 
 // User reports whether the Operator is the user: their shell, or a program
-// they run (the WeChat bridge), with no agent and no harness above it.
-func (o Operator) User() bool { return o.Agent == nil && o.Harness == "" }
+// they run with no seat of its own (no agent, no endpoint's binding, no
+// harness above it).
+func (o Operator) User() bool { return o.Agent == nil && o.Endpoint == nil && o.Harness == "" }
 
-// Personal reports whether the Operator is a personal agent, whose scope is
-// its own Hub's (or session's) links.
+// Personal reports whether the Operator is a personal agent of a pane, whose
+// scope is its own Hub's (or session's) links. It is about a pane's agent
+// only: an endpoint's seat is Channel, and both are seats of the control
+// plane (Seat, seatHub).
 func (o Operator) Personal() bool { return o.Agent != nil && core.IsPersonal(o.Agent.Role) }
 
-// By is who the Operator is in a grant's relayed_by: the agent's handle, an
-// external harness's kind, or core.UserHandle.
+// Channel reports whether the Operator is a registered endpoint's seat: the
+// command descends from the process the endpoint's open bound, and no pane's
+// agent runs it.
+func (o Operator) Channel() bool { return o.Agent == nil && o.Endpoint != nil }
+
+// Seat names who the Operator speaks for in the control plane: pane:<handle>
+// for a personal agent adopted in a Rex pane, channel:<id> for a registered
+// endpoint, or user for the user's own shell.
+func (o Operator) Seat() core.Seat {
+	switch {
+	case o.Agent != nil:
+		return core.PaneSeat(o.Agent.Handle)
+	case o.Endpoint != nil:
+		return core.ChannelSeat(o.Endpoint.ID)
+	}
+	return core.UserSeat
+}
+
+// Seated reports whether the Operator is a seat of a Hub: a pane's personal
+// agent linked to one, or a registered endpoint. A seat's say is its own
+// Hub's alone (Authorize).
+func (o Operator) Seated() bool { _, ok := o.seatHub(); return ok }
+
+// seatHub is the Hub directory the Operator's seat is linked to, and whether
+// its say is limited to that Hub: a pane personal agent's session's Hub, or
+// the Hub an endpoint was registered for. A seat linked to no Hub reports
+// false: its scope is its session's links, or none. HubDir is set for no
+// other Operator: operatorOf gives it to a personal agent of a Hub and to an
+// endpoint's seat alone.
+func (o Operator) seatHub() (string, bool) {
+	if o.Agent != nil {
+		return o.HubDir, o.HubDir != ""
+	}
+	if o.Endpoint != nil {
+		return o.Endpoint.HubDir, o.Endpoint.HubDir != ""
+	}
+	return "", false
+}
+
+// callerName is the Operator as a refusal names it: the agent's handle, the
+// endpoint's seat, a harness no hook adopted, or the user.
+func callerName(o Operator) string {
+	switch {
+	case o.Agent != nil:
+		return string(o.Agent.Handle)
+	case o.Endpoint != nil:
+		return string(o.Seat())
+	case o.Harness != "":
+		return "a " + string(o.Harness) + " session no hook adopted"
+	}
+	return "the user"
+}
+
+// By is who the Operator is in a grant's relayed_by: the agent's handle, the
+// endpoint's id, an external harness's kind, or core.UserHandle.
 func (o Operator) By() core.Handle {
 	switch {
 	case o.Agent != nil:
 		return o.Agent.Handle
+	case o.Endpoint != nil:
+		return core.Handle(o.Endpoint.ID)
 	case o.Harness != "":
 		return core.Handle(o.Harness)
 	}
@@ -79,7 +143,7 @@ func (o Operator) By() core.Handle {
 // GrantRole is how a grant names the Operator that relayed it.
 func (o Operator) GrantRole() string {
 	switch {
-	case o.Personal():
+	case o.Personal(), o.Channel():
 		return core.GrantRolePersonal
 	case o.Agent != nil, o.Harness != "":
 		return core.GrantRoleInteractive
@@ -98,6 +162,18 @@ type runner struct {
 	// deep is a walk up the process tree that stopped at its bound: an
 	// agent above it may have gone unread.
 	deep bool
+	// fence is the execution-plane launch this command descends from, when
+	// it does: Rule 0, which no environment and no seat overrides.
+	fence *fenceEntry
+	// endpoint is the registered endpoint whose bound process this command
+	// descends from, when no pane's agent runs it: Rule 2 of the seat order.
+	endpoint *store.Endpoint
+	// retired is the binding a process above this command had to an
+	// endpoint, ended (closed, revoked, exited, or failed): the incarnation
+	// lost its say and is not the user's shell either.
+	retired *store.EndpointBinding
+	// retiredOf is the endpoint the retired binding was made for.
+	retiredOf *store.Endpoint
 }
 
 // whoRuns identifies the caller from getenv, the records, and the process
@@ -108,15 +184,24 @@ type runner struct {
 // live agent's pane (a worker's nested `claude -p`). A Claude Code
 // background job with no record is refused: no pane shows it.
 func (e Env) whoRuns(getenv func(string) string) (runner, error) {
-	recs, err := e.agents()
-	if err != nil {
-		return runner{}, err
-	}
 	ancestors, err := e.ancestors()
 	if err != nil {
 		return runner{}, fmt.Errorf("tell which agent runs this command: %w", err)
 	}
 	r := runner{loc: Location{Server: getenv("REX_SERVER"), Block: getenv("REX_BLOCK")}, deep: len(ancestors) >= maxAncestors}
+	// Rule 0 is read from the process tree and the fence registry alone: a
+	// command descending from an execution-plane launch is refused before
+	// any agent record, session, or seat is read.
+	if f, ok, err := e.fencedLaunch(ancestors); err != nil {
+		return runner{}, operatorRefused(GuardOperatorOnly, "%v", err)
+	} else if ok {
+		r.fence = &f
+		return r, nil
+	}
+	recs, err := e.agents()
+	if err != nil {
+		return runner{}, err
+	}
 	res := matchEnvSessions(recs, getenv)
 	if len(res.ambiguous) > 0 {
 		a := res.ambiguous[0]
@@ -172,11 +257,28 @@ func (e Env) whoRuns(getenv func(string) string) (runner, error) {
 	}
 	if r.rec != nil {
 		r.loc = Location{Server: r.rec.Server, Block: r.rec.BlockID}
-	} else if r.harness == "" {
-		// No session variable names a harness, and one may still run the
-		// command: its tool shell can drop the variable (env -i).
-		if _, kind, ok := harnessAncestor(ancestors); ok {
-			r.harness = kind
+	} else {
+		// Rule 2 of the seat order: an endpoint's bound process, and every
+		// process under it, is the endpoint's seat. It comes before a harness
+		// no hook adopted (rule 3), which such a process may itself run.
+		ep, ok, err := e.boundEndpoint(ancestors)
+		if err != nil {
+			return runner{}, operatorRefused(GuardOperatorOnly, "%v", err)
+		}
+		if ok {
+			r.endpoint, r.harness = &ep, ""
+		} else if ep, b, was, err := e.retiredEndpoint(ancestors); err != nil {
+			return runner{}, operatorRefused(GuardOperatorOnly, "%v", err)
+		} else if was {
+			// A process bound once and no longer is neither a seat nor the
+			// user's own shell.
+			r.retired, r.retiredOf, r.harness = &b, &ep, ""
+		} else if r.harness == "" {
+			// No session variable names a harness, and one may still run the
+			// command: its tool shell can drop the variable (env -i).
+			if _, kind, ok := harnessAncestor(ancestors); ok {
+				r.harness = kind
+			}
 		}
 	}
 	var selfHandle core.Handle
@@ -199,7 +301,7 @@ func (e Env) whoRuns(getenv func(string) string) (runner, error) {
 	}
 	for _, f := range fenced {
 		a := f.asAgent()
-		sameSelf := r.rec != nil && f.Handle == r.rec.Handle && core.StandingRole(f.Role, false) == core.StandingRole(r.rec.Role, false) && (!f.Delegated || r.rec.Delegated)
+		sameSelf := r.rec != nil && f.Handle == r.rec.Handle && core.StandingRole(f.Role, false) == core.StandingRole(r.rec.Role, false)
 		if !sameSelf && !slices.ContainsFunc(r.others, func(o agent) bool { return o.Handle == a.Handle }) {
 			r.others = append(r.others, a)
 		}
@@ -254,20 +356,33 @@ func verifiedUnder(rec agent, session string, ancestors []proc) error {
 
 // operatorOf is r as an Operator, or the guard_denied refusal of the rule
 // that does not admit it.
-func (e Env) operatorOf(r runner, getenv func(string) string) (Operator, error) {
+func (e Env) operatorOf(r runner) (Operator, error) {
+	// Rule 0: the execution-plane fence comes before every record and every
+	// seat. A command that descends from a launch of an Epic or a summon is
+	// the execution plane's, whatever its environment names and whatever
+	// endpoint it claims.
+	if r.fence != nil {
+		return Operator{}, executionFenceRefused(*r.fence)
+	}
 	if r.deep {
 		return Operator{}, operatorRefused(GuardOperatorOnly, "this command runs at least %d processes deep, too deep to tell which agent started it", maxAncestors)
+	}
+	if r.retired != nil {
+		return Operator{}, endpointRetiredRefused(*r.retiredOf, *r.retired)
 	}
 	if r.rec == nil {
 		if len(r.others) > 0 {
 			return Operator{}, operatorUnder(r.others[0])
 		}
-		if m := laneMarker(getenv); m != "" {
-			return Operator{}, operatorRefused(GuardDelegated, "this command is the Operator's, in the personal lane, and it runs in the delegated lane (%s)", m)
+		if r.endpoint != nil {
+			return Operator{Endpoint: r.endpoint, HubDir: EndpointHubDir(*r.endpoint), Loc: r.loc}, nil
 		}
 		return Operator{Harness: r.harness, Loc: r.loc}, nil
 	}
 	rec := *r.rec
+	if store.RetiredDelegated(rec.Unknown) {
+		return Operator{}, operatorRetiredDelegated(rec)
+	}
 	if core.IsPersonal(rec.Role) {
 		for _, a := range r.others {
 			if same, err := e.sameHub(rec, a); err != nil {
@@ -276,22 +391,23 @@ func (e Env) operatorOf(r runner, getenv func(string) string) (Operator, error) 
 				return Operator{}, operatorUnder(a)
 			}
 		}
-		if rec.Delegated {
-			return Operator{}, operatorDelegated(rec)
+		key, err := e.hubOfSession(rec.SessionID)
+		if err != nil {
+			return Operator{}, err
 		}
-		return Operator{Agent: &rec, Loc: r.loc}, nil
+		dir := key.Dir()
+		if rec.holds(rec.Project) && rec.Project.Hub != "" {
+			// A Coordinator speaks for its project's Hub, and no other: it
+			// does not fall back to the Hub of the session it runs in.
+			dir = rec.Project.Hub
+		}
+		return Operator{Agent: &rec, HubDir: dir, Loc: r.loc}, nil
 	}
 	if err := e.standalone(rec); err != nil {
 		return Operator{}, err
 	}
 	if len(r.others) > 0 {
 		return Operator{}, operatorUnder(r.others[0])
-	}
-	if rec.Delegated {
-		return Operator{}, operatorDelegated(rec)
-	}
-	if m := laneMarker(getenv); m != "" {
-		return Operator{}, operatorRefused(GuardDelegated, "this command is the Operator's, in the personal lane, and it runs in the delegated lane (%s)", m)
 	}
 	return Operator{Agent: &rec, Loc: r.loc}, nil
 }
@@ -351,7 +467,7 @@ func (e Env) ResolveOperator(getenv func(string) string) (Operator, error) {
 	if err != nil {
 		return Operator{}, err
 	}
-	return e.operatorOf(r, getenv)
+	return e.operatorOf(r)
 }
 
 // hubFlagDir is the Hub directory a --hub flag names, resolved; "" for
@@ -381,8 +497,28 @@ func (e Env) OperatorGate(getenv func(string) string, self core.SelfReads) error
 	if err != nil {
 		return err
 	}
-	_, opErr := e.operatorOf(r, getenv)
-	if opErr == nil || self == core.NoSelfReads || r.rec == nil || r.deep {
+	_, opErr := e.operatorOf(r)
+	if opErr == nil {
+		return nil
+	}
+	if self == core.NoSelfReads || r.deep {
+		return opErr
+	}
+	if r.fence != nil {
+		// Rule 0 refuses the execution plane the Operator's commands and
+		// every seat. The one read it keeps is an Epic's own, for the agent
+		// the launch adopted: the launch names its handle, and the record
+		// must name the launch's own process.
+		rec, err := e.fencedSelf(*r.fence)
+		if err != nil || rec == nil {
+			if err != nil {
+				return err
+			}
+			return opErr
+		}
+		r.rec = rec
+	}
+	if r.rec == nil {
 		return opErr
 	}
 	admit := e.sessionLead
@@ -395,13 +531,52 @@ func (e Env) OperatorGate(getenv func(string) string, self core.SelfReads) error
 	return opErr
 }
 
+// fencedSelf is the agent a fenced command runs as: the launch entry names
+// its handle (an Epic's lead, a revived agent, an agent's own entry), and a
+// live record of that handle must name the launch's own process as its
+// lease's. nil for none: a launch that adopted nobody yet, a token that
+// names no handle, or a record of another process.
+func (e Env) fencedSelf(f fenceEntry) (*agent, error) {
+	h := f.Handle
+	if h == "" {
+		h = core.Handle(f.ID)
+	}
+	if h == "" {
+		return nil, nil
+	}
+	if _, err := core.ParseHandle(string(h)); err != nil {
+		return nil, nil
+	}
+	recs, err := e.agents()
+	if err != nil {
+		return nil, err
+	}
+	for i := range recs {
+		r := recs[i]
+		if r.Handle != h || !r.Live() || !placed(r) {
+			continue
+		}
+		if r.lease.Incarnation.Same(f.Process) {
+			return &recs[i], nil
+		}
+	}
+	return nil, nil
+}
+
 // OperatorGate is Env.OperatorGate on the default state directory. It needs
 // no Rex or amq binary: a refusal must not wait on, or be hidden by, a missing
 // dependency.
 func OperatorGate(getenv func(string) string, self core.SelfReads) error {
-	e, err := guardEnv()
+	e, fence, err := guardEnv()
 	if err != nil {
 		return err
+	}
+	if fence != nil && (self == core.NoSelfReads || e.Store.P.Home == "") {
+		// Rule 0, before any state directory is read: a command under a
+		// launch is the execution plane's. Only an Epic's own agent reading
+		// its own Epic is admitted beside it (OperatorGate), and that read
+		// needs the records the state directory holds.
+		return executionFenceRefused(*fence)
 	}
 	return e.OperatorGate(getenv, self)
 }
@@ -431,10 +606,10 @@ func operatorRefused(reason, format string, a ...any) *fault.Error {
 	return guardRefused(reason, operatorGuardHint, format, a...)
 }
 
-func operatorUnder(rec agent) error {
-	return operatorRefused(GuardOperatorOnly, "the Operator runs under no other agent, and this command runs under %s (%s)", rec.Handle, whoIs(rec))
+func operatorRetiredDelegated(rec agent) error {
+	return operatorRefused(GuardDelegated, "an earlier version recorded %s in the execution plane, and such a record never becomes the Operator's", rec.Handle)
 }
 
-func operatorDelegated(rec agent) error {
-	return operatorRefused(GuardDelegated, "the Operator is in the personal lane, and %s is recorded in the delegated lane", rec.Handle)
+func operatorUnder(rec agent) error {
+	return operatorRefused(GuardOperatorOnly, "the Operator runs under no other agent, and this command runs under %s (%s)", rec.Handle, whoIs(rec))
 }

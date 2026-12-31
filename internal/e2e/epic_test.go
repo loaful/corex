@@ -84,9 +84,7 @@ func TestPersonalAgentOpensAnEpic(t *testing.T) {
 	}
 	// The human's cockpit, from outside Rex, names the personal agent and
 	// reads its linked Epic; run from the lead's pane it is refused.
-	// ME_LANE is cleared: the agent running the tests may carry it.
-	quiet := []string{"ME_LANE="}
-	out, code = w.adapterRunEnv(quiet, "epic", "list", "--personal", w.handleOf("me"))
+	out, code = w.adapterRunEnv(nil, "epic", "list", "--personal", w.handleOf("me"))
 	var cockpit struct {
 		Epics []struct {
 			Session   string `json:"session_id"`
@@ -100,7 +98,7 @@ func TestPersonalAgentOpensAnEpic(t *testing.T) {
 		cockpit.Epics[0].Lifecycle.State != "opened" || cockpit.Epics[0].Lifecycle.OpID != "e2e-open-1" {
 		t.Errorf("the cockpit outside Rex: exit %d\n%s", code, out)
 	}
-	if out, code := w.adapterRunEnv(append(quiet, "REX_BLOCK="+res.Lead.Block), "epic", "list", "--personal", w.handleOf("me")); code != 6 || !strings.Contains(out, `"code":"guard_denied"`) {
+	if out, code := w.adapterRunEnv([]string{"REX_BLOCK=" + res.Lead.Block}, "epic", "list", "--personal", w.handleOf("me")); code != 6 || !strings.Contains(out, `"code":"guard_denied"`) {
 		t.Errorf("the cockpit from the lead's pane: exit %d\n%s", code, out)
 	}
 }

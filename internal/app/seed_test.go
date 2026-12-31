@@ -57,7 +57,7 @@ func (s seed) identity() store.Identity {
 		Handle: s.Handle, Kind: s.Kind, Role: s.Role, Task: s.Task,
 		Parent: s.Parent, Depth: s.Depth, SummonedFor: s.SummonedFor,
 		Launched: s.Launched, Model: s.Model, Effort: s.Effort,
-		Delegated: s.Delegated, Launch: s.Launch, Cwd: s.Cwd, FirstAdoptedAt: s.FirstAdoptedAt,
+		Launch: s.Launch, Cwd: s.Cwd, FirstAdoptedAt: s.FirstAdoptedAt,
 		Fence: store.Fence{Server: s.Server, SessionID: s.SessionID, Generation: s.Generation, PlacedAt: s.PlacedAt},
 	}
 	if s.Launch != "" {
@@ -115,7 +115,7 @@ func seedOf(a agent) seed {
 		Generation: a.Fence.Generation, PlacedAt: a.Fence.PlacedAt, AgentPID: a.pid(), AgentSessionID: a.Session(),
 		Role: a.Role, Task: a.Task, AdoptedAt: a.adoptedAt(), FirstAdoptedAt: a.FirstAdoptedAt, Cwd: a.Cwd,
 		Launched: a.Launched, Model: a.Model, Effort: a.Effort, Parent: a.Parent, Depth: a.Depth, SummonedFor: a.SummonedFor,
-		Delegated: a.Delegated, DepartedAt: a.departedAt(), DepartReason: a.departReason(),
+		DepartedAt: a.departedAt(), DepartReason: a.departReason(),
 		Adopting: a.Live() && !a.Adopted(), Departing: a.departure() != nil && a.departure().Unfinished,
 	}
 	if a.lease != nil {

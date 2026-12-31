@@ -88,7 +88,7 @@ func TestConsultInRex(t *testing.T) {
 
 	// The personal agent opens them from its own tool shell: a command that
 	// only names its pane is no Operator.
-	if out, code := w.adapterRunEnv([]string{"ME_LANE=", "REX_BLOCK=" + tb.first}, "consult", "list"); code != 6 || !strings.Contains(out, `"code":"guard_denied"`) {
+	if out, code := w.adapterRunEnv([]string{"REX_BLOCK=" + tb.first}, "consult", "list"); code != 6 || !strings.Contains(out, `"code":"guard_denied"`) {
 		t.Fatalf("consult list outside the pane it names: exit %d\n%s", code, out)
 	}
 	open := func(n string) consultResult {

@@ -415,7 +415,7 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		return res, err
 	}
 	draft := store.HubInboxEntry{Epic: res.Epic, HubKey: link.Hub, Kind: store.InboxOperator,
-		Thread: res.Thread, Body: r.Body, InReplyTo: res.InReplyTo, By: op.By(), DedupeKey: key, Delivery: token, Answer: q.answer()}
+		Thread: res.Thread, Body: r.Body, InReplyTo: res.InReplyTo, By: op.By(), FromSeat: op.Seat(), DedupeKey: key, Delivery: token, Answer: q.answer()}
 	if prior == nil {
 		// What the append would refuse for the reply itself (its fields, or
 		// a line longer than a line may be) is refused before anything is

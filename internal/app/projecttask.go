@@ -236,10 +236,15 @@ func (e Env) asker(got store.HubInboxEntry) (epicOwner, error) {
 	if t, ok, err := e.Store.TaskTaker(dir, got.Seq); err != nil {
 		return epicOwner{}, err
 	} else if ok {
-		return recordedOwner(got.HubKey, t.Project, t.Handle, t.At), nil
+		return recordedOwner(got.HubKey, t.Project, t.Handle, t.Seat, t.At), nil
 	}
 	if got.FromProject != "" {
-		return recordedOwner(got.HubKey, got.FromProject, "", got.At), nil
+		return recordedOwner(got.HubKey, got.FromProject, "", "", got.At), nil
+	}
+	if got.FromSeat.Kind() == "channel" {
+		// A channel seat sent the message: it is the one the answer rings,
+		// by the Hub's journal, as it has no pane and no mailbox.
+		return epicOwner{Seat: got.FromSeat, Since: got.At}, nil
 	}
 	a, ok, err := e.agentOf(got.By)
 	if err != nil || !ok || !core.IsPersonal(a.Role) || !a.Project.IsZero() || a.FirstAdoptedAt.After(got.At) {
@@ -257,7 +262,7 @@ func (e Env) owedWords(k projectTasks) (owed []store.HubInboxEntry, next time.Ti
 			err = aerr
 			return
 		}
-		owed = append(owed, store.HubInboxEntry{HubKey: t.HubKey, Kind: store.InboxMessage, Project: to.Project.Name, To: to.Handle, FromProject: t.Project,
+		owed = append(owed, store.HubInboxEntry{HubKey: t.HubKey, Kind: store.InboxMessage, Project: to.Project.Name, To: to.Handle, ToSeat: to.seat(), FromProject: t.Project,
 			Subject: oneLine(summaryLine(body), notifySummaryMax), Body: body, InReplyTo: t.Seq, OnTheWay: key != resultKey,
 			By: adapterHandle, DedupeKey: key + strconv.FormatInt(t.Seq, 10)})
 	}
@@ -590,11 +595,14 @@ type TaskTakeRequest struct {
 type TaskTake struct {
 	Hub         string         `json:"hub"`
 	Request     ProjectMessage `json:"request"`
-	Owner       core.Handle    `json:"owner"`
+	Owner       core.Handle    `json:"owner,omitempty"`
+	OwnerSeat   core.Seat      `json:"owner_seat,omitempty"`
 	Project     string         `json:"project,omitempty"`
 	LastOwner   core.Handle    `json:"last_owner,omitempty"`
+	LastSeat    core.Seat      `json:"last_seat,omitempty"`
 	LastProject string         `json:"last_project,omitempty"`
 	TakenFrom   core.Handle    `json:"taken_from,omitempty"`
+	TakenSeat   core.Seat      `json:"taken_from_seat,omitempty"`
 	Told        *bool          `json:"told,omitempty"`
 	Changed     bool           `json:"changed"`
 	DryRun      bool           `json:"dry_run,omitempty"`
@@ -609,23 +617,28 @@ func (e Env) TakeTask(ctx context.Context, getenv func(string) string, r TaskTak
 	if err != nil {
 		return res, err
 	}
-	if !op.Personal() {
-		return res, refusal(fault.PermissionDenied, "refused", "only a %s agent of the Hub takes a result over, since it rings the agent that does", core.PersonalRole)
+	scope, err := e.cockpitScope(op, CockpitViewRequest{Hub: r.Hub})
+	if err != nil {
+		return res, err
+	}
+	if err := e.authorizeSeat(op, CapEpicTake, scope.hubDir); err != nil {
+		return res, err
+	}
+	me, ok := actorOf(op)
+	if !ok {
+		return res, refusal(fault.PermissionDenied, "refused", "only a seat of the Hub -- a %s agent adopted in a Rex pane, or a registered endpoint -- takes a result over, since it rings that seat", core.PersonalRole)
 	}
 	if r.Force && strings.TrimSpace(r.Asked) == "" {
 		return res, fault.New(fault.ConfirmationRequired, "a result is taken from an asker that is there on the user's word: give their own words (--asked)").
 			WithHint("relay the user's words verbatim; never write them yourself")
 	}
-	scope, err := e.cockpitScope(op, CockpitViewRequest{Hub: r.Hub})
-	if err != nil {
-		return res, err
-	}
 	if scope.hubDir == "" {
 		return res, noHubToTake()
 	}
-	me := *op.Agent
-	if err := e.refuseOffProject(me, "takes over no result"); err != nil {
-		return res, err
+	if !me.channel() {
+		if err := e.refuseOffProject(*op.Agent, "takes over no result"); err != nil {
+			return res, err
+		}
 	}
 	if !r.DryRun {
 		_ = e.Collect(ctx) // an asker whose pane is gone is no asker that lives
@@ -634,10 +647,28 @@ func (e Env) TakeTask(ctx context.Context, getenv func(string) string, r TaskTak
 	if err != nil || from == nil || r.DryRun {
 		return res, err
 	}
-	err = e.tell(ctx, *from, "notify hub:"+strconv.FormatInt(r.Seq, 10)+" taken over by "+string(me.Handle),
-		fmt.Sprintf("%s has the result of your message hub:%d come to it from now on, not to you.\n%s", me.Handle, r.Seq, relayed(me.Handle, r.Asked)))
+	if from.channel() {
+		// A channel asker has no mailbox: the Hub's journal tells it, under
+		// the Epic opened for the task when one is.
+		hub, err := e.hubKeyFor(scope.hubDir, "")
+		if err == nil {
+			session := ""
+			if n := len(res.Request.Epics); n > 0 {
+				session = res.Request.Epics[0]
+			}
+			err = e.noteSeatEvent(ctx, hub, session, store.Change{Event: eventSeatTaken, ToSeat: from.Seat, FromSeat: me.seat, HubSeq: r.Seq})
+		}
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "tell %s that %s took hub:%d over: %v\n", from.name(), me.name(), r.Seq, err)
+		}
+		told := err == nil
+		res.Told = &told
+		return res, nil
+	}
+	err = e.tell(ctx, agent{Identity: store.Identity{Handle: from.Handle}}, "notify hub:"+strconv.FormatInt(r.Seq, 10)+" taken over by "+me.name(),
+		fmt.Sprintf("%s has the result of your message hub:%d come to it from now on, not to you.\n%s", me.name(), r.Seq, relayed(me.handle, r.Asked)))
 	if err != nil {
-		fmt.Fprintf(Diagnostics, "tell %s that %s took hub:%d over: %v\n", from.Handle, me.Handle, r.Seq, err)
+		fmt.Fprintf(Diagnostics, "tell %s that %s took hub:%d over: %v\n", from.Handle, me.name(), r.Seq, err)
 	}
 	told := err == nil
 	res.Told = &told
@@ -646,14 +677,14 @@ func (e Env) TakeTask(ctx context.Context, getenv func(string) string, r TaskTak
 
 // takeTaskLocked is TakeTask's compare and set under LockEpicLifecycle, under
 // which every result is kept. from is the live agent it was taken from.
-func (e Env) takeTaskLocked(ctx context.Context, me agent, dir string, r TaskTakeRequest) (res TaskTake, from *agent, err error) {
+func (e Env) takeTaskLocked(ctx context.Context, me seatActor, dir string, r TaskTakeRequest) (res TaskTake, from *epicOwner, err error) {
 	unlock, err := e.Store.LockEpicLifecycle(ctx)
 	if err != nil {
 		return res, nil, err
 	}
 	defer unlock()
 	to := me.owning()
-	res = TaskTake{Hub: dir, Owner: me.Handle, Project: to.Project.Name, DryRun: r.DryRun}
+	res = TaskTake{Hub: dir, Owner: me.handle, OwnerSeat: me.seat, Project: to.Project.Name, DryRun: r.DryRun}
 	k, err := e.projectTasks(dir)
 	if err != nil {
 		return res, nil, err
@@ -676,7 +707,7 @@ func (e Env) takeTaskLocked(ctx context.Context, me agent, dir string, r TaskTak
 	if err != nil {
 		return res, nil, err
 	}
-	res.LastOwner, res.LastProject = was.Handle, was.Project.Name
+	res.LastOwner, res.LastSeat, res.LastProject = was.Handle, was.seat(), was.Project.Name
 	if was.is(to) {
 		return res, nil, nil
 	}
@@ -684,7 +715,7 @@ func (e Env) takeTaskLocked(ctx context.Context, me agent, dir string, r TaskTak
 	if err != nil {
 		return res, nil, err
 	}
-	who := string(hears.Handle)
+	who := was.name()
 	if was.none() && t.By == core.UserHandle {
 		who, live = "the user", true
 	}
@@ -692,12 +723,13 @@ func (e Env) takeTaskLocked(ctx context.Context, me agent, dir string, r TaskTak
 		return res, nil, refusal(fault.Conflict, reasonAskerLive, "%s asked for hub:%d and is there to hear its result: when the user says that it should come to you, add --force and their words (--asked)", who, r.Seq).
 			With("owner", who).WithHint("write to it instead, or leave it: the result needs nobody else")
 	}
-	if live && hears.Handle != "" {
-		res.TakenFrom, from = hears.Handle, &hears
+	if live && (was.channel() || hears.Handle != "") {
+		res.TakenFrom, res.TakenSeat = hears.Handle, was.seat()
+		from = &was
 	}
 	res.Changed = true
 	if r.DryRun {
 		return res, from, nil
 	}
-	return res, from, e.Store.PutTaskTaker(dir, store.TaskTaker{Seq: r.Seq, Project: to.Project.Name, Handle: to.Handle, By: me.Handle, At: e.Now().UTC(), Asked: r.Asked})
+	return res, from, e.Store.PutTaskTaker(dir, store.TaskTaker{Seq: r.Seq, Project: to.Project.Name, Handle: to.Handle, Seat: to.Seat, By: me.handle, At: e.Now().UTC(), Asked: r.Asked})
 }

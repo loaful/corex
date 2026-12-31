@@ -78,7 +78,7 @@ func TestOnlyTheLeadReportsProgress(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: "session:e1", Server: "unix:///t.sock", LeadRole: "implementer", LeadHandle: "agy-01", Delegated: true, CreatedAt: time.Now()}); err != nil {
+	if err := s.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: "session:e1", Server: "unix:///t.sock", LeadRole: "implementer", LeadHandle: "agy-01", CreatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("REX_BLOCK", "block:impl")

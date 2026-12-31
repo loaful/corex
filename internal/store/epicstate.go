@@ -53,6 +53,10 @@ const EpicStateSchema = 1
 const (
 	JournalUpsert = "upsert"
 	JournalRemove = "remove"
+	// JournalSeat is a seat event: a change that is no Epic's state, but a
+	// notice to a channel seat (a registered endpoint, which has no mailbox
+	// and no pane) in the Hub's journal alone.
+	JournalSeat = "seat"
 )
 
 // JournalMaxLine bounds a journal line, newline included: a longer one is
@@ -277,6 +281,13 @@ type Change struct {
 	Resolved  []Resolution `json:"resolved,omitempty"`
 	Escalated []string     `json:"escalated,omitempty"`
 	Updated   []string     `json:"updated,omitempty"`
+	// ToSeat and FromSeat name the seats a change is for and from, when it is
+	// a seat event: a message for a channel seat (one with no mailbox and no
+	// pane), or the Epic moving from one seat to another. HubSeq is the Hub
+	// inbox entry a seat message is about, 0 for none.
+	ToSeat   core.Seat `json:"to_seat,omitempty"`
+	FromSeat core.Seat `json:"from_seat,omitempty"`
+	HubSeq   int64     `json:"hub_seq,omitempty"`
 }
 
 // OutboxEntry is one immutable change of an Epic state, with the Hubs whose
@@ -293,6 +304,9 @@ type OutboxEntry struct {
 	Resolved  []Resolution `json:"resolved,omitempty"`
 	Escalated []string     `json:"escalated,omitempty"`
 	Updated   []string     `json:"updated,omitempty"`
+	ToSeat    core.Seat    `json:"to_seat,omitempty"`
+	FromSeat  core.Seat    `json:"from_seat,omitempty"`
+	HubSeq    int64        `json:"hub_seq,omitempty"`
 	Targets   []string     `json:"targets,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
@@ -369,7 +383,8 @@ func (st *EpicState) Note(at time.Time, targets []string, c Change) int64 {
 	st.OutboxSeq++
 	e := OutboxEntry{Seq: st.OutboxSeq, Rev: st.StateSeq + 1, At: at.UTC(), Kind: c.Kind, Event: c.Event,
 		Opened: slices.Clip(slices.Clone(c.Opened)), Resolved: slices.Clip(slices.Clone(c.Resolved)),
-		Escalated: slices.Clip(slices.Clone(c.Escalated)), Updated: slices.Clip(slices.Clone(c.Updated))}
+		Escalated: slices.Clip(slices.Clone(c.Escalated)), Updated: slices.Clip(slices.Clone(c.Updated)),
+		ToSeat: c.ToSeat, FromSeat: c.FromSeat, HubSeq: c.HubSeq}
 	for _, t := range targets {
 		if t != "" && !slices.Contains(e.Targets, t) {
 			e.Targets = append(e.Targets, t)
@@ -646,6 +661,9 @@ type JournalEntry struct {
 	Resolved  []Resolution `json:"resolved,omitempty"`
 	Escalated []string     `json:"escalated,omitempty"`
 	Updated   []string     `json:"updated,omitempty"`
+	ToSeat    core.Seat    `json:"to_seat,omitempty"`
+	FromSeat  core.Seat    `json:"from_seat,omitempty"`
+	HubSeq    int64        `json:"hub_seq,omitempty"`
 	// Extras are the members of the pending change this corex has no field
 	// for, kept under a name of their own (journalFor): a member a later corex
 	// added to a change never stands where the journal's own fields are.
@@ -660,7 +678,7 @@ type JournalEntry struct {
 func journalFor(session string, e OutboxEntry, seq int64) JournalEntry {
 	return JournalEntry{Schema: EpicStateSchema, Seq: seq, At: e.At.UTC(), Session: session, Rev: e.Rev, OutSeq: e.Seq,
 		Kind: e.Kind, Event: e.Event, Opened: e.Opened, Resolved: e.Resolved, Escalated: e.Escalated, Updated: e.Updated,
-		Extras: slices.Clip(e.Unknown)}
+		ToSeat: e.ToSeat, FromSeat: e.FromSeat, HubSeq: e.HubSeq, Extras: slices.Clip(e.Unknown)}
 }
 
 // journalLine is e as a journal keeps it: "<length> <crc32> <json>\n".
@@ -747,7 +765,7 @@ func parseJournalLine(line []byte) (JournalEntry, error) {
 	if e.Schema != EpicStateSchema {
 		return e, fmt.Errorf("schema %d, not %d", e.Schema, EpicStateSchema)
 	}
-	if e.Seq < 1 || e.Session == "" {
+	if e.Seq < 1 || e.Session == "" && e.Kind != JournalSeat {
 		return e, errors.New("it has no cursor or no session")
 	}
 	return e, nil
@@ -821,6 +839,68 @@ func (s Store) appendJournal(ctx context.Context, hub, session string, e OutboxE
 	}
 	stateSyncPoint(fmt.Sprintf("journal:%s:%d", hub, j.Seq))
 	return 1, nil
+}
+
+// AppendSeatEvent appends e, a seat event (Kind JournalSeat), to the journal
+// of the Hub directory hub: one line a channel seat reads with `corex hub
+// watch`. It is no Epic's state change, so it takes no Epic's outbox: its
+// cursor numbers the journal, and its OutSeq is that cursor. It returns the
+// cursor.
+func (s Store) AppendSeatEvent(ctx context.Context, hub string, e JournalEntry) (int64, error) {
+	if e.Kind != JournalSeat || e.Event == "" || e.ToSeat == "" {
+		return 0, errors.New("a seat event needs its kind, its event, and the seat it is for")
+	}
+	unlock, err := s.LockHubJournal(ctx, hub)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	path := s.P.HubJournalPath(hub)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	buf := make([]byte, st.Size())
+	if _, err := f.ReadAt(buf, 0); err != nil && st.Size() > 0 {
+		return 0, err
+	}
+	entries, whole, err := parseJournal(buf)
+	if err != nil {
+		return 0, fmt.Errorf("the journal of %s: %w", hub, err)
+	}
+	if int64(whole) < st.Size() {
+		if err := f.Truncate(int64(whole)); err != nil {
+			return 0, err
+		}
+	}
+	var seq int64
+	for _, x := range entries {
+		if x.Seq > seq {
+			seq = x.Seq
+		}
+	}
+	if seq == math.MaxInt64 {
+		return 0, fmt.Errorf("the journal of %s has reached its last cursor", hub)
+	}
+	e.Schema, e.Seq, e.OutSeq = EpicStateSchema, seq+1, seq+1
+	line, err := journalLine(e)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := f.WriteAt(line, int64(whole)); err != nil {
+		return 0, err
+	}
+	stateSyncPoint(fmt.Sprintf("journal-written:%s:%d", hub, e.Seq))
+	if err := flushJournal(f); err != nil {
+		return 0, err
+	}
+	stateSyncPoint(fmt.Sprintf("journal:%s:%d", hub, e.Seq))
+	return e.Seq, nil
 }
 
 // JournalSince reads the changes of the journal of the Hub directory dir after

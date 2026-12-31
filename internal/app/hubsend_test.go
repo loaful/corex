@@ -113,8 +113,8 @@ func TestOperatorSendReachesTheLead(t *testing.T) {
 	if x, _ := e.Store.HubInbox(hub); len(x) != 1 {
 		t.Errorf("a refused message was kept: %+v", x)
 	}
-	if _, err := e.SendToLead(ctx, func(k string) string { return map[string]string{"ME_LANE": "delegated"}[k] }, req); operatorReason(err) != GuardDelegated {
-		t.Errorf("an delegated caller: %v", err)
+	if _, err := e.SendToLead(ctx, func(string) string { return "" }, req); err != nil {
+		t.Errorf("a shell, the user's whatever its environment: %v", err)
 	}
 }
 

@@ -382,7 +382,6 @@ func TestCockpitViewRefusesEveryoneButThePersonalScope(t *testing.T) {
 		{"the lead's tool shell", map[string]string{"CLAUDE_CODE_SESSION_ID": "harness-claude-01"}, []proc{{PID: 701}}, scoped, ErrRefused},
 		{"an unadopted claude -p", map[string]string{"CLAUDE_CODE_SESSION_ID": "nobody", "REX_BLOCK": "block:pi-05"}, nil, scoped, ErrRefused},
 		{"a reviewer's session beside the personal agent's", map[string]string{"PI_SESSION_ID": "harness-pi-05", "CODEX_THREAD_ID": "harness-codex-03"}, []proc{{PID: 705}}, scoped, ErrRefused},
-		{"a delegated shell under an implementer", map[string]string{"ME_LANE": "delegated"}, []proc{{PID: fakePID + 9001}, {PID: 702}, {PID: 1}}, scoped[3:], ErrRefused},
 		{"env -i under an implementer", nil, []proc{{PID: fakePID + 9001}, {PID: 702}, {PID: 1}}, scoped[3:], ErrRefused},
 		{"env -i under a roleless agent", nil, []proc{{PID: exitedPID}}, scoped[3:], ErrRefused},
 		{"a shell naming a session with no Hub", nil, nil, scoped[1:3], ErrUsage},
@@ -399,14 +398,13 @@ func TestCockpitViewRefusesEveryoneButThePersonalScope(t *testing.T) {
 			}
 		}
 	}
-	// With no agent above it, that shell is refused for its lane alone: the
-	// same shell with no ME_LANE is the user's, and reads.
+	// With no agent above it, that shell is the user's, whatever its
+	// environment carries, and reads.
 	for _, r := range scoped[3:] {
-		if user, err := e.ReadCockpitView(ctx, cockpitEnv(nil), r); err != nil || !strings.Contains(string(user), "session:a") {
-			t.Errorf("the user %+v: %s %v", r, user, err)
-		}
-		if b, err := e.ReadCockpitView(ctx, cockpitEnv(map[string]string{"ME_LANE": "delegated"}), r); operatorReason(err) != GuardDelegated || b != nil {
-			t.Errorf("a run in the delegated lane %+v: read %s %v", r, b, err)
+		for _, env := range []map[string]string{nil} {
+			if user, err := e.ReadCockpitView(ctx, cockpitEnv(env), r); err != nil || !strings.Contains(string(user), "session:a") {
+				t.Errorf("the user %+v (%v): %s %v", r, env, user, err)
+			}
 		}
 	}
 	// The personal agent's own scope is its own: another hub, and an Epic
@@ -459,8 +457,8 @@ func TestCockpitViewRefusesEveryoneButThePersonalScope(t *testing.T) {
 	}
 }
 
-// The personal agent (even carrying an inherited ME_LANE=delegated), and the
-// human outside Rex naming it by handle or by hub, read the summary of its
+// The personal agent, and the human outside Rex naming it by handle or by
+// hub, read the summary of its
 // linked Epics only, and one of them whole with --session: a view with its
 // stored hand-back and lifecycle, or for an Epic whose lead has not
 // written one, its lifecycle alone. Reading moves no mail.
@@ -472,7 +470,7 @@ func TestCockpitViewReadsOnlyThePersonalAgentsLinkedEpics(t *testing.T) {
 		env map[string]string
 		req CockpitViewRequest
 	}{
-		"its pane, delegated":    {map[string]string{"REX_BLOCK": "block:pi-05", "ME_LANE": "delegated"}, CockpitViewRequest{}},
+		"its pane":               {map[string]string{"REX_BLOCK": "block:pi-05"}, CockpitViewRequest{}},
 		"its tool shell":         {map[string]string{"PI_SESSION_ID": "harness-pi-05"}, CockpitViewRequest{Personal: "pi-05", Hub: hub}},
 		"outside Rex, by handle": {nil, CockpitViewRequest{Personal: "pi-05"}},
 		"outside Rex, by hub":    {nil, CockpitViewRequest{Hub: hub}},

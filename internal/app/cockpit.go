@@ -311,7 +311,7 @@ func (e Env) ReadCockpitView(ctx context.Context, getenv func(string) string, re
 	if err != nil {
 		return nil, err
 	}
-	if !op.Personal() && req.Session != "" && req.Hub == "" && req.Personal == "" {
+	if !op.Seated() && req.Session != "" && req.Hub == "" && req.Personal == "" {
 		// An Epic of no Hub (opened with none configured, NoHub) is no
 		// Hub's to scope: the Operator names it.
 		if key, ok, err := e.unlinkedEpic(req.Session); err != nil || ok {
@@ -593,7 +593,11 @@ func (e Env) cockpitScope(op Operator, req CockpitViewRequest) (cockpitScope, er
 		if err != nil {
 			return cockpitScope{}, err
 		}
-		scope := cockpitScope{members: []core.Endpoint{me}, hubDir: me.Hub.Dir(), strict: true, self: &caller}
+		own := op.HubDir
+		if own == "" {
+			own = me.Hub.Dir()
+		}
+		scope := cockpitScope{members: []core.Endpoint{me}, hubDir: own, strict: true, self: &caller}
 		if req.Personal != "" {
 			// A filter inside the caller's own scope (§4.2(8)): members
 			// stays the caller alone, so naming anyone, live, departed, or
@@ -603,7 +607,15 @@ func (e Env) cockpitScope(op Operator, req CockpitViewRequest) (cockpitScope, er
 		return scope, nil
 	}
 	scope := cockpitScope{personal: core.Handle(req.Personal)}
-	if req.Hub != "" {
+	if own, ok := op.seatHub(); ok {
+		// A seat of a Hub (a pane's personal agent of one, or a registered
+		// endpoint): its own Hub, and --hub naming another is refused.
+		if req.Hub != "" && !sameHubDir(req.Hub, own) {
+			return cockpitScope{}, e.Authorize(op, CapEpicRead, Target{HubDir: req.Hub})
+		}
+		scope.hubDir = own
+	}
+	if req.Hub != "" && scope.hubDir == "" {
 		if scope.hubDir, err = fsutil.ResolvePath(req.Hub); err != nil {
 			return cockpitScope{}, fmt.Errorf("%w: --hub %s: %v", ErrUsage, req.Hub, err)
 		}

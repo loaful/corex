@@ -242,26 +242,29 @@ func TestSessionRecordsKeepWhatALaterCorexWrote(t *testing.T) {
 	}
 }
 
-// The delegated bit's old name is known, not unknown: a record that carried
-// it is written without it, so an agent whose bit was taken away since does
-// not get it back from the old name.
-func TestTheOldNameOfTheDelegatedBitIsNotKept(t *testing.T) {
-	s := testStore(t)
-	mustIdentity(t, s, Identity{Handle: "claude-01", Kind: core.Claude})
-	path := s.identityPath("claude-01")
-	doc := docAt(t, path)
-	doc["unattended"] = true
-	b, _ := json.Marshal(doc)
-	if err := os.WriteFile(path, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	id, _, err := s.IdentityOf("claude-01")
-	if err != nil || !id.Delegated {
-		t.Fatalf("delegated %v: %v", id.Delegated, err)
-	}
-	id.Delegated = false
-	mustIdentity(t, s, id)
-	if id, _, err = s.IdentityOf("claude-01"); err != nil || id.Delegated {
-		t.Errorf("the old name gave the bit back: delegated %v, %v (%v)", id.Delegated, docAt(t, path), err)
+// The bit an earlier version wrote as "delegated", or under its older name
+// "unattended", is read from the record's Unknown and never written anew: a
+// record it marked is refused the Operator, and the bit leaves when the
+// record is written again without it.
+func TestTheRetiredDelegatedBitIsReadFromUnknown(t *testing.T) {
+	for _, key := range []string{"delegated", "unattended"} {
+		s := testStore(t)
+		mustIdentity(t, s, Identity{Handle: "claude-01", Kind: core.Claude})
+		path := s.identityPath("claude-01")
+		doc := docAt(t, path)
+		doc[key] = true
+		b, _ := json.Marshal(doc)
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		id, _, err := s.IdentityOf("claude-01")
+		if err != nil || !RetiredDelegated(id.Unknown) {
+			t.Fatalf("%s: retired bit %v: %v", key, RetiredDelegated(id.Unknown), err)
+		}
+		id.Unknown = nil
+		mustIdentity(t, s, id)
+		if id, _, err = s.IdentityOf("claude-01"); err != nil || RetiredDelegated(id.Unknown) {
+			t.Errorf("%s: the bit came back: %v (%v)", key, docAt(t, path), err)
+		}
 	}
 }

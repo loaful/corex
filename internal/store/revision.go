@@ -49,10 +49,6 @@ const (
 	// ApprovedInteractiveAgent: a top-level agent of no role that the user
 	// started, on the user's words (--asked).
 	ApprovedInteractiveAgent = "interactive_agent"
-	// ApprovedOwnerChallenge: a caller with no agent and no harness above it
-	// that labels itself the WeChat bridge answering the owner's one-time
-	// challenge (--via her-weixin).
-	ApprovedOwnerChallenge = "owner_challenge"
 	// ApprovedHumanGate: any other caller with no agent and no harness above
 	// it, a plain shell.
 	ApprovedHumanGate = "human_gate"

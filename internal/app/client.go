@@ -22,13 +22,17 @@ import (
 // ClientOperator is the Operator that started a client program whose
 // environment getenv reads: the caller the ordinary gate admits
 // (ResolveOperator), else its guard_denied refusal. With skipPermissions
-// whoever started it counts as the user, with ME_LANE set too; an Epic's
-// agent, a consult's process, and a nested agent are refused just the same.
-// It needs no Rex or amq binary, as OperatorGate needs none.
+// whoever started it counts as the user. It needs no Rex or amq binary, as
+// OperatorGate needs none.
 func ClientOperator(getenv func(string) string, skipPermissions bool) (Operator, error) {
-	e, err := guardEnv()
+	e, fence, err := guardEnv()
 	if err != nil {
 		return Operator{}, err
+	}
+	if fence != nil {
+		// Rule 0: a client program under an execution-plane launch serves
+		// nothing, with or without --dangerously-skip-permissions.
+		return Operator{}, executionFenceRefused(*fence)
 	}
 	return e.clientOperator(getenv, skipPermissions)
 }
@@ -37,12 +41,7 @@ func (e Env) clientOperator(getenv func(string) string, skipPermissions bool) (O
 	if !skipPermissions {
 		return e.ResolveOperator(getenv)
 	}
-	op, err := e.ResolveOperator(func(name string) string {
-		if name == LaneEnv {
-			return ""
-		}
-		return getenv(name)
-	})
+	op, err := e.ResolveOperator(getenv)
 	if err != nil {
 		return Operator{}, err
 	}

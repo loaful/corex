@@ -239,8 +239,11 @@ func TestHubRingCleanNegativeAsksForTheOwnerAgain(t *testing.T) {
 	}
 	z := fail("clean-gone")
 	release(t, e, "claude-05")
-	if o, err := e.ringFresh(ctx, z); err != nil || o.Status != ringWaiting || !o.Shown || len(*shown) != 1 {
-		t.Fatalf("retry after the owner left: %+v %v, shown %q", o, err, *shown)
+	if o, err := e.ringFresh(ctx, z); err != nil || o.Status != ringWaiting || o.Shown || o.Route != routeNoLiveOwner || len(*shown) != 0 {
+		t.Fatalf("retry after the owner left: %+v %v, shown %q; want it waiting, shown nothing", o, err, *shown)
+	}
+	if waits, err := e.Store.HubWaits(z.HubKey); err != nil || !slices.Equal(waits, []int64{z.Seq}) {
+		t.Fatalf("waiting %v %v, want entry %d", waits, err, z.Seq)
 	}
 }
 
@@ -288,10 +291,10 @@ func TestHubRingUnreadableMailboxIsNotACleanNegative(t *testing.T) {
 	}
 }
 
-// A ring its owner left unread is shown on the desktop once when the owner's
-// departure is finished, and rings no other agent of the Hub until one owns
-// the Epic; the copy left behind stays.
-func TestARingLeftUnreadIsShownOnceThenRingsTheNextOwner(t *testing.T) {
+// A ring its owner left unread waits in the inbox when the owner's departure
+// is finished, shown nothing on the desktop, and rings no other agent of the
+// Hub until one owns the Epic; the copy left behind stays.
+func TestARingLeftUnreadWaitsThenRingsTheNextOwner(t *testing.T) {
 	e, key, hub, diag := ownerWorld(t, "claude-09")
 	ctx := context.Background()
 	shown := onDesktop(&e)
@@ -310,8 +313,11 @@ func TestARingLeftUnreadIsShownOnceThenRingsTheNextOwner(t *testing.T) {
 	if err := e.HubSweep(ctx, x.HubKey); err != nil {
 		t.Fatal(err)
 	}
-	if a, b := ringsOf(t, e, "claude-09", "1"), ringsOf(t, e, "claude-05", "1"); a != 1 || b != 0 || len(*shown) != 1 {
-		t.Fatalf("after the owner left: claude-09 %d, claude-05 %d, shown %q; want 1, 0, and one notice\n%s", a, b, *shown, diag)
+	if a, b := ringsOf(t, e, "claude-09", "1"), ringsOf(t, e, "claude-05", "1"); a != 1 || b != 0 || len(*shown) != 0 {
+		t.Fatalf("after the owner left: claude-09 %d, claude-05 %d, shown %q; want 1, 0, and no notice\n%s", a, b, *shown, diag)
+	}
+	if waits, err := e.Store.HubWaits(x.HubKey); err != nil || !slices.Equal(waits, []int64{x.Seq}) {
+		t.Fatalf("after the owner left: waiting %v %v, want entry %d", waits, err, x.Seq)
 	}
 	setOwner(t, e, key, "claude-05")
 	for range 2 {
@@ -319,8 +325,8 @@ func TestARingLeftUnreadIsShownOnceThenRingsTheNextOwner(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if b := ringsOf(t, e, "claude-05", "1"); b != 1 || len(*shown) != 1 {
-		t.Fatalf("under the next owner: claude-05 %d, shown %q; want 1 and one notice", b, *shown)
+	if b := ringsOf(t, e, "claude-05", "1"); b != 1 || len(*shown) != 0 {
+		t.Fatalf("under the next owner: claude-05 %d, shown %q; want 1 and no notice", b, *shown)
 	}
 	r, _, _ := e.Store.HubRing(x.HubKey, x.Seq, x.DedupeKey)
 	if len(r.Sends) != 2 || r.Sends[0].Target.Handle != "claude-09" || r.Sends[1].Target.Handle != "claude-05" {
@@ -331,8 +337,9 @@ func TestARingLeftUnreadIsShownOnceThenRingsTheNextOwner(t *testing.T) {
 	}
 }
 
-// A ring left unread waits while its Epic is closing, then is shown once when
-// it closed; one read before its target left is over.
+// A ring left unread waits while its Epic is closing, then is suppressed when
+// it closed: it rings nobody and is shown nothing; one read before its target
+// left is over.
 func TestARingLeftUnreadAsItsEpicCloses(t *testing.T) {
 	e, key, hub, _ := ownerWorld(t, "claude-09")
 	ctx := context.Background()
@@ -357,8 +364,11 @@ func TestARingLeftUnreadAsItsEpicCloses(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if b := hubRings(t, e, "claude-05"); b != 0 || len(*shown) != 1 || !strings.Contains((*shown)[0], "hub:2") {
-		t.Fatalf("once closed: rang %d, shown %q; want entry 2 once", b, *shown)
+	if b := hubRings(t, e, "claude-05"); b != 0 || len(*shown) != 0 {
+		t.Fatalf("once closed: rang %d, shown %q; want nobody rung and nothing shown", b, *shown)
+	}
+	if r := ringRecord(t, e, x); r.Suppressed != store.RingEpicClosed {
+		t.Errorf("once closed: ring %+v; want suppressed", r)
 	}
 }
 

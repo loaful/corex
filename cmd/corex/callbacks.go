@@ -83,7 +83,6 @@ func runHook(args []string, s out.Streams, getenv func(string) string, stdin io.
 	in.Reservation = getenv(app.ReservationEnv)
 	in.Consult = getenv(app.ConsultEnv)
 	in.Launch = app.LaunchFromEnv(func(k string) (string, bool) { v := getenv(k); return v, v != "" })
-	in.Delegated = getenv(app.LaneEnv) != ""
 	in.Revived = getenv(app.RevivedEnv) != ""
 	loc, err := app.Here()
 	if errors.Is(err, app.ErrNotInRex) {
@@ -191,8 +190,10 @@ func runInject(args []string, s out.Streams, getenv func(string) string) int {
 
 // runInternal is the adapter's own plumbing: `watch <server> <session>`, a
 // session's watcher its lead's hooks start, `hub-sweep <server> <dir>`, the
-// ring sweep a personal agent's arrival in a Hub starts, and
-// `pane-title --agent <kind>`, a harness asking for its window title.
+// ring sweep a personal agent's arrival in a Hub starts,
+// `pane-title --agent <kind>`, a harness asking for its window title,
+// `consult-exec <id> -- <argv>`, a consult's bootstrap, and
+// `fence-exec <kind> <id> -- <argv>`, the execution-plane fence bootstrap.
 func runInternal(args []string, s out.Streams, getenv func(string) string, stdin io.Reader) int {
 	switch {
 	case len(args) == 2 && args[0] == "supervise":
@@ -206,8 +207,10 @@ func runInternal(args []string, s out.Streams, getenv func(string) string, stdin
 		return 0
 	case len(args) >= 4 && args[0] == "consult-exec" && args[2] == "--":
 		return runConsultExec(args[1], args[3:], s)
+	case len(args) >= 5 && args[0] == app.FenceVerb && args[3] == "--":
+		return runFenceExec(args[1], args[2], args[4:], s)
 	}
-	fmt.Fprintf(s.Stderr, "corex: __internal: want `supervise <hub|->`, `hub-sweep <server> <dir>`, `%s <dir>`, or `pane-title --agent K`\n", app.KeepVerb)
+	fmt.Fprintf(s.Stderr, "corex: __internal: want `supervise <hub|->`, `hub-sweep <server> <dir>`, `%s <dir>`, `pane-title --agent K`, `consult-exec <id> -- CMD`, or `%s <kind> <id> -- CMD`\n", app.KeepVerb, app.FenceVerb)
 	return 1
 }
 
@@ -221,6 +224,17 @@ func runConsultExec(receipt string, argv []string, s out.Streams) int {
 		err = e.ConsultExec(context.Background(), receipt, argv)
 	}
 	fmt.Fprintf(s.Stderr, "corex: this consult did not start: %v\n", err)
+	return 1
+}
+
+// runFenceExec is the execution-plane fence bootstrap: it records this
+// process in the fence registry as the launch of kind and id, then executes
+// the harness in place. It returns only when it could not, and then the
+// pane shows why.
+func runFenceExec(kind, id string, argv []string, s out.Streams) int {
+	if err := (app.Env{}).FenceExec(kind, id, argv); err != nil {
+		fmt.Fprintf(s.Stderr, "corex: this launch did not start: %v\n", err)
+	}
 	return 1
 }
 

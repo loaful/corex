@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 type trustItem struct {
@@ -136,31 +139,56 @@ func TestTrustListAndRevokeCommands(t *testing.T) {
 	})
 }
 
-// trust revoke is the Operator's: a run in the delegated lane, an agent's or
-// not, is refused with guard_denied (exit 6), dry run or not, and nothing is
-// written.
-func TestTrustRevokeRefusesADelegatedRun(t *testing.T) {
+// A command of tier user (trust grant|revoke, trust root add|remove, hub
+// add|remove, install setup|remove) is the user's own shell's alone: a
+// personal agent, an agent the user started, and a harness no hook adopted
+// are refused with guard_denied (exit 6) reason user_only, dry run or not,
+// and nothing is written.
+func TestTierUserCommandsAreTheUsersShellsAlone(t *testing.T) {
 	home := isolate(t)
 	dir := t.TempDir()
-	t.Setenv("ME_LANE", "delegated")
-	for _, session := range []string{"1", ""} {
-		t.Setenv("CLAUDE_CODE_SESSION_ID", session)
-		for _, args := range [][]string{{"trust", "revoke", dir}, {"trust", "revoke", dir, "--dry-run"}, {"trust", "root", "remove", dir, "--revoke"}} {
+	s := store.Store{P: store.Paths{Home: os.Getenv("COREX_HOME")}}
+	if err := putAgent(s, testAgent{Handle: "claude-01", Kind: core.Claude, Role: core.PersonalRole, Server: "unix:///t.sock", BlockID: "block:personal",
+		SessionID: "session:hub", WindowID: "window:1", AgentPID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := putAgent(s, testAgent{Handle: "codex-02", Kind: core.Codex, Server: "unix:///t.sock", BlockID: "block:alone",
+		SessionID: "session:solo", WindowID: "window:1", AgentPID: exitedPID}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		label string
+		block string
+		env   map[string]string
+	}{
+		{"a personal agent's pane", "block:personal", nil},
+		{"an agent the user started", "block:alone", nil},
+		{"a harness no hook adopted", "", map[string]string{"CLAUDE_CODE_SESSION_ID": "desktop"}},
+	} {
+		runInPane(t, s, c.block)
+		for k, v := range c.env {
+			t.Setenv(k, v)
+		}
+		for _, args := range [][]string{{"trust", "revoke", dir}, {"trust", "revoke", dir, "--dry-run"}, {"trust", "root", "remove", dir, "--revoke"}, {"hub", "add", dir}} {
 			code, e := machine(t, args...)
-			if code != 6 || e.code() != "guard_denied" || e.Error.Details["reason"] != "delegated" {
-				t.Errorf("session %q %v: %d %+v", session, args, code, e.Error)
+			if code != 6 || e.code() != "guard_denied" || e.Error.Details["reason"] != "user_only" {
+				t.Errorf("%s %v: %d %+v", c.label, args, code, e.Error)
 			}
 		}
+		for k := range c.env {
+			t.Setenv(k, "")
+		}
 	}
-	t.Setenv("ME_LANE", "")
+	runInPane(t, s, "")
 	if _, err := os.Stat(filepath.Join(home, ".config", "corex")); !os.IsNotExist(err) {
 		t.Errorf("a refused revoke wrote: %v", err)
 	}
-	// An agent reads the list.
+	// A harness no hook adopted reads the list.
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "1")
 	if code, env := machine(t, "trust", "list"); code != 0 {
-		t.Errorf("an agent's trust list: %d %+v", code, env.Error)
+		t.Errorf("a harness's trust list: %d %+v", code, env.Error)
 	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 }
 
 // trust root remove lists the grants each removed root made and keeps

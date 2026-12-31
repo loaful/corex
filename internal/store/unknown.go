@@ -16,6 +16,28 @@ import (
 // (Place, Incarnation, core.SessionKey, core.Project) has none either: a later
 // corex adds beside such a value, not inside it.
 
+// RetiredDelegated reports whether u, a record's Unknown, carries the bit an
+// earlier version wrote as "delegated" (or under its older name
+// "unattended") set true: the record was made in the execution plane. This
+// version keeps no such field, and a record an earlier version marked this
+// way never becomes the Operator's: it is read here and never written anew.
+func RetiredDelegated(u jsontext.Value) bool {
+	if len(u) == 0 {
+		return false
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(u, &members); err != nil {
+		return false
+	}
+	for _, k := range []string{"delegated", "unattended"} {
+		var bit bool
+		if raw, ok := members[k]; ok && json.Unmarshal(raw, &bit) == nil && bit {
+			return true
+		}
+	}
+	return false
+}
+
 // dropUnknown removes the member name from u, a record's Unknown.
 func dropUnknown(u *jsontext.Value, name string) error {
 	if len(*u) == 0 {

@@ -85,15 +85,14 @@ func TestReadHubInbox(t *testing.T) {
 	if _, err := e.ReadHubInbox(ctx, user, HubInboxRequest{Hub: hub, Epic: "session:other"}); !errors.Is(err, ErrRefused) {
 		t.Errorf("another Hub's Epic: %v", err)
 	}
-	delegated := func(k string) string { return map[string]string{"ME_LANE": "delegated"}[k] }
-	if p, err := e.ReadHubInbox(ctx, delegated, HubInboxRequest{Hub: hub}); operatorReason(err) != GuardDelegated {
-		t.Errorf("a run in the delegated lane: %v (%v)", seqs(p), err)
+	// The environment names no plane: a shell with nothing above it is the
+	// user's, and a harness session no hook adopted is no Operator.
+	if _, err := e.ReadHubInbox(ctx, func(string) string { return "" }, HubInboxRequest{Hub: hub}); err != nil {
+		t.Errorf("a shell: %v", err)
 	}
-	session := func(k string) string {
-		return map[string]string{"ME_LANE": "delegated", "CLAUDE_CODE_SESSION_ID": "headless"}[k]
-	}
-	if _, err := e.ReadHubInbox(ctx, session, HubInboxRequest{Hub: hub}); operatorReason(err) != GuardDelegated {
-		t.Errorf("a delegated harness session: %v", err)
+	session := func(k string) string { return map[string]string{"CLAUDE_CODE_SESSION_ID": "headless"}[k] }
+	if _, err := e.ReadHubInbox(ctx, session, HubInboxRequest{Hub: hub}); err != nil {
+		t.Errorf("an unadopted harness session: %v", err)
 	}
 }
 

@@ -168,10 +168,10 @@ func (r rexless) Whoami(context.Context) (rex.Server, error) {
 
 // The panel is the Operator's. An Epic's agent is refused before any frame
 // or Rex call: its harness session, its pane, a process under it, by an
-// injected and by the real process table, and so are a delegated shell and
-// a caller that names the personal agent's session or pane from outside it.
-// The user's pane, a shell naming the session, a harness no hook adopted,
-// and the personal agent are served.
+// injected and by the real process table, and so is a caller that names the
+// personal agent's session or pane from outside it. The user's pane, a shell
+// naming the session, a harness no hook adopted, and the personal agent are
+// served.
 func TestPanelServesTheOperatorAlone(t *testing.T) {
 	e, _ := panelWorld(t)
 	ctx := context.Background()
@@ -185,7 +185,6 @@ func TestPanelServesTheOperatorAlone(t *testing.T) {
 		{"an adopted claude session", map[string]string{"CLAUDE_CODE_SESSION_ID": "harness-claude-01"}, nil},
 		{"the implementer's tool shell", map[string]string{"CLAUDE_CODE_SESSION_ID": "harness-claude-02"}, nil},
 		{"a shell naming the personal agent's session", map[string]string{"PI_SESSION_ID": "harness-pi-05"}, nil},
-		{"a delegated shell in the human's pane", map[string]string{"REX_BLOCK": "block:human", "ME_LANE": "delegated"}, nil},
 		{"the orchestrator's pane", map[string]string{"REX_BLOCK": "block:claude-01"}, nil},
 		{"the implementer's pane", map[string]string{"REX_BLOCK": "block:claude-02"}, nil},
 		{"the narrator's pane", map[string]string{"REX_BLOCK": "block:pi-04"}, nil},

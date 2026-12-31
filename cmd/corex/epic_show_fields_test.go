@@ -81,12 +81,17 @@ func TestEpicShowFieldsRejectsUnknownPreIO(t *testing.T) {
 	t.Setenv("COREX_HOME", brokenState)
 	checkUnknown("poisoned_leases")
 
-	// Valid --fields still hits OperatorGate and exits 6 guard_denied for a
-	// delegated agent's session.
-	t.Setenv("COREX_HOME", filepath.Join(t.TempDir(), "state-delegated"))
-	t.Setenv("ME_LANE", "delegated")
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "headless")
+	// Valid --fields still hits OperatorGate: an Epic's worker is refused
+	// (exit 6 guard_denied) before anything else it would read.
+	t.Setenv("COREX_HOME", filepath.Join(t.TempDir(), "state-worker"))
+	st := store.Store{P: store.Paths{Home: os.Getenv("COREX_HOME")}}
+	if err := putAgent(st, testAgent{Handle: "codex-08", Kind: core.Codex, Role: "implementer", Server: "unix:///t.sock", BlockID: "block:above",
+		SessionID: s, WindowID: "window:1", AgentPID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_BLOCK", "block:above")
 	check(t, []want{{[]string{"epic", "show", s, "--fields", "lifecycle,hand_back"}, 6, "guard_denied"}})
+	t.Setenv("REX_BLOCK", "")
 }
 
 // epic show --fields accepts every declared app.SessionView field even when

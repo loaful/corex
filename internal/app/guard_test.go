@@ -51,7 +51,7 @@ func TestGuardEnvMissingStateRefusals(t *testing.T) {
 		{
 			name: "guardEnv",
 			run: func() error {
-				_, err := guardEnv()
+				_, _, err := guardEnv()
 				return err
 			},
 			wantReason: GuardOperatorOnly,
@@ -118,7 +118,7 @@ func TestGuardEnvConsultFencePrecedence(t *testing.T) {
 		name string
 		run  func() error
 	}{
-		{"guardEnv", func() error { _, err := guardEnv(); return err }},
+		{"guardEnv", func() error { _, _, err := guardEnv(); return err }},
 		{"OperatorGate", func() error { return OperatorGate(noEnv, core.NoSelfReads) }},
 	}
 
@@ -155,7 +155,7 @@ func TestGuardEnvPopulatesMinimalEnv(t *testing.T) {
 	t.Setenv("COREX_HOME", stateDir)
 	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
 
-	e, err := guardEnv()
+	e, _, err := guardEnv()
 	if err != nil {
 		t.Fatalf("guardEnv: %v", err)
 	}

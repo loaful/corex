@@ -84,10 +84,16 @@ type HubInboxEntry struct {
 	// that an answer is for; both "" for an answer to the user. FromProject is
 	// the project its sender (By) held. Asked is the user's own words, as the
 	// sender relayed them.
-	Project     string      `json:"desk,omitempty"`
-	To          core.Handle `json:"to,omitempty"`
-	FromProject string      `json:"from_desk,omitempty"`
-	Asked       string      `json:"asked,omitempty"`
+	Project string      `json:"desk,omitempty"`
+	To      core.Handle `json:"to,omitempty"`
+	// FromSeat is the seat that sent the entry, and ToSeat the seat it is
+	// for when that is not a pane's agent: channel:<id> for a registered
+	// endpoint, which has no handle. Empty for a record an earlier version
+	// wrote, and for the user's own shell.
+	FromSeat    core.Seat `json:"from_seat,omitempty"`
+	ToSeat      core.Seat `json:"to_seat,omitempty"`
+	FromProject string    `json:"from_desk,omitempty"`
+	Asked       string    `json:"asked,omitempty"`
 	// Informs is a message that only informs the project: it asks for no answer,
 	// opens no Coordinator, starts no clock and is not listed as unanswered.
 	// An older corex wrote it as no_open.
