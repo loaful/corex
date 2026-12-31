@@ -28,6 +28,10 @@ func validateOID(s string) (string, error) {
 	return out.String(), nil
 }
 
+// ValidateFullRef validates ref against git-check-ref-format rules and
+// requires a fully qualified refs/... name with at least two path components.
+func ValidateFullRef(ref string) error { return validateFullRef(ref) }
+
 // validateFullRef validates ref against git-check-ref-format rules and
 // requires a fully qualified refs/... name with at least two path components.
 func validateFullRef(ref string) error {

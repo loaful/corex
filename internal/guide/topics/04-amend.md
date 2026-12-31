@@ -30,7 +30,9 @@ against its digest: a contract file edited since is refused
 Any other admitted Operator only asks: the request `am-N` (numbered per Hub)
 is kept in the Hub and grants nothing. It is immutable, named by its
 `proposal_sha256`, and requests on one base asking for the same change
-coalesce into one. A revision decides the pending requests on an older base:
+coalesce into one, and the coalesced caller's `--op-id` is bound to the
+request it joined (replaying it answers that request; other input under it is
+`op_id_reused`). A revision decides the requests pinned to the base before it:
 the one asking for that change is approved by it, the rest are void
 (`stale_base`). An amendment needs a complete contract, with GOAL and DONE
 WHEN, whose front matter names the old one in `supersedes:` (`--goal`; any

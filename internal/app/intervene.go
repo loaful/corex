@@ -1286,18 +1286,33 @@ func (e Env) reconcileAmendmentsLocked(ctx context.Context, session string, at t
 	for _, a := range all {
 		it := item{a: a, state: store.AmendProposed}
 		if hasChain {
-			if k := chain.Approved(a.HubDir, a.AmID); k > 0 {
-				it.state = store.AmendApproved
-				if rec := chain.RevisionOf(k); rec != nil {
-					it.resolvedAt = rec.At()
+			// What became of a request is derived from the revision after the
+			// base it was pinned on (store.GrantChain.RequestDecision): that
+			// revision approves the request it answers, whether by its am id
+			// or, for a direct revision, by the same delta; the rest of that
+			// base are void.
+			state, k, resolvedAt, decided := chain.RequestDecision(a)
+			if !decided {
+				if k := chain.Approved(a.HubDir, a.AmID); k > 0 {
+					state, decided = store.AmendApproved, true
+					if rec := chain.RevisionOf(k); rec != nil {
+						resolvedAt = rec.At()
+					}
 				}
+			}
+			if decided {
+				it.state, it.resolvedAt = state, resolvedAt
 				if persistOutcomes {
+					want := store.AmendOutcome{State: state, At: cmp.Or(resolvedAt, at)}
+					if state == store.AmendApproved {
+						want.Revision = k
+					} else {
+						want.Reason = "stale_base"
+					}
 					if _, ok, err := e.Store.AmendOutcome(a.SessionID, a.HubDir, a.AmID); err != nil {
 						return err
 					} else if !ok {
-						if _, err := e.Store.PutAmendOutcome(a.SessionID, a.HubDir, a.AmID, store.AmendOutcome{
-							State: store.AmendApproved, At: cmp.Or(it.resolvedAt, at), Revision: k,
-						}); err != nil {
+						if _, err := e.Store.PutAmendOutcome(a.SessionID, a.HubDir, a.AmID, want); err != nil {
 							return err
 						}
 					}

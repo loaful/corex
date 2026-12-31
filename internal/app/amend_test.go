@@ -283,7 +283,7 @@ func TestAmendBaseRevisionIsTheCas(t *testing.T) {
 	if _, err := e.Amend(context.Background(), userEnv, AmendRequest{Session: "session:e", Asked: "x", OpID: "op-0"}); !errors.Is(err, ErrUsage) {
 		t.Fatalf("an amendment naming no base: %v", err)
 	}
-	amendOK(t, e, userEnv, AmendRequest{Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
+	amendOK(t, e, userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
 	if _, err := e.Amend(context.Background(), userEnv, AmendRequest{Session: "session:e", Asked: "also cover login", BaseRevision: 1, OpID: "op-2"}); !isCode(err, fault.Conflict) || reasonOf(err) != "stale_base" {
 		t.Fatalf("an amendment on a moved base: %v", err)
 	} else if f, _ := fault.As(err); f.Details["head_revision"] != 2 {
@@ -303,7 +303,7 @@ func TestAmendDirectDecidesPendingRequests(t *testing.T) {
 	lead := requester(t, e)
 	a := askOK(t, e, lead, AmendRequest{Asked: "also cover logout", OpID: "op-a"})
 	b := askOK(t, e, lead, AmendRequest{Asked: "also cover login", OpID: "op-b"})
-	res := amendOK(t, e, userEnv, AmendRequest{Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
+	res := amendOK(t, e, userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
 	if !slices.Equal(res.Voided, []string{a.AmID, b.AmID}) {
 		t.Fatalf("voided %v", res.Voided)
 	}
@@ -374,8 +374,9 @@ func TestAmendWithoutAnOpID(t *testing.T) {
 }
 
 // A run that notarized the revision and died before the rest leaves the
-// requests pending and the inbox without the revision's entry: the replay
-// finishes them.
+// inbox without the revision's entry and without the requests' outcomes:
+// what became of them is derived from the chain at once (the revision after
+// their base answers one and voids the other), and the replay records it.
 func TestAmendFinishesARunThatDiedAfterTheRevision(t *testing.T) {
 	e, hub, _ := amendWorld(t)
 	lead := requester(t, e)
@@ -400,8 +401,12 @@ func TestAmendFinishesARunThatDiedAfterTheRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	unlock()
-	if v, err := e.ListAmendments(userEnv, AmendListRequest{}); err != nil || len(v) != 2 {
-		t.Fatalf("requests decided before the replay: %+v %v", v, err)
+	if v, err := e.ListAmendments(userEnv, AmendListRequest{}); err != nil || len(v) != 0 {
+		t.Fatalf("pending before the replay: %+v %v", v, err)
+	}
+	all, err := e.ListAmendments(userEnv, AmendListRequest{All: true})
+	if err != nil || len(all) != 2 || all[0].State != store.AmendApproved || all[0].Revision != 2 || all[1].State != store.AmendVoid || all[1].Reason != "stale_base" {
+		t.Fatalf("decided by the chain before the replay: %+v %v", all, err)
 	}
 	if got := amendInbox(t, e, hub); !slices.Equal(got, []string{"am-1 proposed", "am-2 proposed"}) {
 		t.Fatalf("inbox before the replay: %v", got)
@@ -548,7 +553,7 @@ func TestAmendWordsOnlyGrant(t *testing.T) {
 // epic grant reports chain_ok false, and no amendment extends it.
 func TestGrantChainReportsARewrittenRevision(t *testing.T) {
 	e, _, _ := amendWorld(t)
-	amendOK(t, e, userEnv, AmendRequest{Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
+	amendOK(t, e, userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
 	if g := grantOf(t, e, "session:e"); !g.ChainOK || len(g.Chain) != 2 {
 		t.Fatalf("intact chain: %+v", g)
 	}
@@ -596,7 +601,7 @@ func TestGrantChainReportsARewrittenRevision(t *testing.T) {
 // never a crash.
 func TestGrantChainReportsAMalformedRevision(t *testing.T) {
 	e, _, _ := amendWorld(t)
-	amendOK(t, e, userEnv, AmendRequest{Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
+	amendOK(t, e, userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
 	path := e.Paths.RevisionPath("session:e", 2)
 	var m map[string]any
 	b, _ := os.ReadFile(path)
@@ -855,4 +860,260 @@ func mustHub(t *testing.T, e Env) string {
 		t.Fatal(err)
 	}
 	return scope.hubDir
+}
+
+// What became of a request is derived from the revision immediately after
+// the base it was pinned on, whichever path settles it: the sweep that runs
+// after a crash finds the same answer the committing run would have
+// recorded, and a later revision never answers a request pinned to an
+// earlier base.
+func TestTheRevisionAfterTheBaseDecidesARequest(t *testing.T) {
+	e, hub, _ := amendWorld(t)
+	ctx := context.Background()
+	lead := requester(t, e)
+	a := askOK(t, e, lead, AmendRequest{Asked: "also cover logout", OpID: "op-a"})
+	b := askOK(t, e, lead, AmendRequest{Asked: "also cover login", OpID: "op-b"})
+	if b.AmID == a.AmID {
+		t.Fatalf("two different requests coalesced: %+v %+v", a, b)
+	}
+	scope, err := e.amendScope(Operator{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := e.ResolveOperator(userEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"}
+	unlock, err := e.Store.LockEpicLifecycle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The commit alone: a run that died before it settled anything.
+	if _, err := e.commitAmend(ctx, e.wantAmendment(scope, op, r, []store.Release{}), r); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	unlock()
+	// The sweep (reconcileAmendments, as epicrun's calls it) persists the
+	// outcomes the chain derives: r2 answers am-1's change and leaves am-2
+	// void.
+	if err := e.reconcileAmendments(ctx, "session:e", e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	all, err := e.ListAmendments(userEnv, AmendListRequest{All: true})
+	if err != nil || len(all) != 2 || all[0].State != store.AmendApproved || all[0].Revision != 2 || all[1].State != store.AmendVoid || all[1].Reason != "stale_base" {
+		t.Fatalf("after the sweep: %+v %v", all, err)
+	}
+	if o, ok, err := e.Store.AmendOutcome("session:e", hub, a.AmID); err != nil || !ok || o.State != store.AmendApproved || o.Revision != 2 {
+		t.Fatalf("am-1's outcome after the sweep: %+v %v %v", o, ok, err)
+	}
+	// The replay keeps them so.
+	if res, err := e.Amend(ctx, userEnv, r); err != nil || !res.Replayed || res.Revision != 2 {
+		t.Fatalf("the replay: %+v %v", res, err)
+	}
+	// r3 asks for what am-2 asked, on r2: am-2 was pinned to r1, and the
+	// revision after r1 is r2, so r3 answers nothing of its own.
+	amendOK(t, e, userEnv, AmendRequest{Asked: "also cover login", BaseRevision: 2, OpID: "op-r3"})
+	all, err = e.ListAmendments(userEnv, AmendListRequest{All: true})
+	if err != nil || len(all) != 2 || all[0].State != store.AmendApproved || all[0].Revision != 2 || all[1].State != store.AmendVoid || all[1].Reason != "stale_base" {
+		t.Fatalf("after r3: %+v %v", all, err)
+	}
+	if g := grantOf(t, e, "session:e"); g.Revision != 3 || !g.ChainOK {
+		t.Errorf("grant %+v", g)
+	}
+}
+
+// A request that coalesced into another's am-N answers its own op id: the
+// same call replays that request, other input under the op id is a
+// conflict, and the base moving past it does not make the op id new.
+func TestACoalescedRequestKeepsItsOwnOpID(t *testing.T) {
+	e, hub, _ := amendWorld(t)
+	ctx := context.Background()
+	lead := requester(t, e)
+	a := askOK(t, e, lead, AmendRequest{Asked: "also cover logout", OpID: "op-a"})
+	b := askOK(t, e, lead, AmendRequest{Asked: "  also   cover logout ", OpID: "op-b"})
+	if b.AmID != a.AmID || !b.Replayed {
+		t.Fatalf("the coalesced request: %+v (am-1 %s)", b, a.AmID)
+	}
+	if _, err := asCommand(e, lead).Amend(ctx, lead, AmendRequest{Session: "session:e", Asked: "something else", OpID: "op-b"}); !isCode(err, fault.Conflict) || reasonOf(err) != "op_id_reused" {
+		t.Fatalf("op-b with other input: %v", err)
+	}
+	// The base moves past am-1: the same call still replays am-1, and asks
+	// for nothing new.
+	amendOK(t, e, userEnv, AmendRequest{Asked: "merge it yourself", BaseRevision: 1, OpID: "op-r2"})
+	again := askOK(t, e, lead, AmendRequest{Asked: "  also   cover logout ", OpID: "op-b"})
+	if again.AmID != a.AmID || !again.Replayed {
+		t.Fatalf("the coalesced op id after the base moved: %+v", again)
+	}
+	all, err := e.ListAmendments(userEnv, AmendListRequest{All: true})
+	if err != nil || len(all) != 1 || all[0].AmID != a.AmID || all[0].State != store.AmendVoid {
+		t.Fatalf("the requests of %s: %+v %v", hub, all, err)
+	}
+}
+
+// A replay of a revision names the base it was made on, not the head it
+// found: the receipt is of that revision.
+func TestAmendReplayNamesTheBaseItWasMadeOn(t *testing.T) {
+	e, _, _ := amendWorld(t)
+	first := amendOK(t, e, userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
+	again, err := asCommand(e, userEnv).Amend(context.Background(), userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
+	if err != nil || !again.Replayed || again.Revision != 2 {
+		t.Fatalf("the replay: %+v %v", again, err)
+	}
+	if again.BaseRevision != 1 || again.BaseGrantSHA256 != first.BaseGrantSHA256 {
+		t.Errorf("the replay's base r%d %s, want r1 %s", again.BaseRevision, again.BaseGrantSHA256, first.BaseGrantSHA256)
+	}
+}
+
+// The lead is told once per revision, and only while that revision is the
+// head: a replay of the head mails nothing new, and a replay of a revision
+// the grant moved past tells nobody.
+func TestARevisionTheGrantMovedPastTellsNoLead(t *testing.T) {
+	e, _, _ := amendWorld(t)
+	ctx := context.Background()
+	first := amendOK(t, e, userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
+	if first.Notice == nil || !first.Notice.Sent {
+		t.Fatalf("r2's notice: %+v", first.Notice)
+	}
+	unread, _ := amq.Unread(e.Paths.Root(), string(first.Notice.Lead))
+	again, err := asCommand(e, userEnv).Amend(ctx, userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
+	if err != nil || again.Notice == nil || !again.Notice.Sent || again.Notice.MsgID != first.Notice.MsgID {
+		t.Fatalf("the replay's notice: %+v %v", again.Notice, err)
+	}
+	if now, _ := amq.Unread(e.Paths.Root(), string(first.Notice.Lead)); len(now) != len(unread) {
+		t.Errorf("the replay mailed the lead again: %v, then %v", unread, now)
+	}
+	amendOK(t, e, userEnv, AmendRequest{Asked: "and the audit log", BaseRevision: 2, OpID: "op-2"})
+	old, err := asCommand(e, userEnv).Amend(ctx, userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
+	if err != nil || !old.Replayed || old.Revision != 2 {
+		t.Fatalf("the superseded replay: %+v %v", old, err)
+	}
+	if old.Notice == nil || old.Notice.Sent || old.Notice.Reason != "superseded" {
+		t.Errorf("the superseded revision's notice: %+v", old.Notice)
+	}
+	if now, _ := amq.Unread(e.Paths.Root(), string(first.Notice.Lead)); len(now) != len(unread)+1 {
+		t.Errorf("the superseded replay mailed the lead: %v, then %v", unread, now)
+	}
+}
+
+// A run that recorded a request's outcome and died before its Hub inbox row
+// gets that row on the replay: the outcome is kept, the row is not.
+func TestARequestWhoseOutcomeIsKeptGetsItsInboxRow(t *testing.T) {
+	e, hub, _ := amendWorld(t)
+	ctx := context.Background()
+	lead := requester(t, e)
+	a := askOK(t, e, lead, AmendRequest{Asked: "also cover logout", OpID: "op-a"})
+	scope, err := e.amendScope(Operator{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := e.ResolveOperator(userEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"}
+	unlock, err := e.Store.LockEpicLifecycle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.commitAmend(ctx, e.wantAmendment(scope, op, r, []store.Release{}), r); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	unlock()
+	if _, err := e.Store.PutAmendOutcome("session:e", hub, a.AmID, store.AmendOutcome{State: store.AmendApproved, At: e.Now(), Revision: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if got := amendInbox(t, e, hub); slices.Contains(got, "am-1 approved") {
+		t.Fatalf("the inbox before the replay: %v", got)
+	}
+	if _, err := asCommand(e, userEnv).Amend(ctx, userEnv, r); err != nil {
+		t.Fatal(err)
+	}
+	if got := amendInbox(t, e, hub); !slices.Contains(got, "am-1 approved") {
+		t.Errorf("the inbox after the replay: %v", got)
+	}
+	if o, ok, err := e.Store.AmendOutcome("session:e", hub, a.AmID); err != nil || !ok || o.State != store.AmendApproved || o.Revision != 2 {
+		t.Errorf("am-1's outcome: %+v %v %v", o, ok, err)
+	}
+}
+
+// A revision that stands while what follows it failed answers with the
+// revision, its base, and the op id that finishes it, so a caller that got
+// no result still knows how to replay; the replay then finishes it.
+func TestAPostCommitFailureNamesTheOpIDThatFinishesIt(t *testing.T) {
+	e, hub, _ := amendWorld(t)
+	ctx := context.Background()
+	path := e.Store.P.HubInboxPath(hub)
+	good, rerr := os.ReadFile(path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{corrupt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := asCommand(e, userEnv).Amend(ctx, userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
+	if rerr != nil {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.WriteFile(path, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, ok := fault.As(err)
+	if !ok || f.Code != fault.FailedPrecondition || fmt.Sprint(f.Details["revision"]) != "2" || f.Details["op_id"] != "op-1" {
+		t.Fatalf("the post-commit failure: %+v (%v)", f, err)
+	}
+	if !strings.Contains(f.Hint, "--op-id op-1") {
+		t.Errorf("its hint: %q", f.Hint)
+	}
+	if g := grantOf(t, e, "session:e"); g.Revision != 2 {
+		t.Fatalf("r2 stands: %+v", g)
+	}
+	res, err := asCommand(e, userEnv).Amend(ctx, userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
+	if err != nil || !res.Replayed || res.Revision != 2 || res.Notice == nil || !res.Notice.Sent {
+		t.Fatalf("the replay: %+v %v", res, err)
+	}
+	if got := amendInbox(t, e, hub); !slices.Equal(got, []string{"r2 approved"}) {
+		t.Errorf("the inbox after the replay: %v", got)
+	}
+}
+
+// A call without --op-id that notarized r2 and failed after it gets its
+// generated op id back in the error, and that id replays it.
+func TestAGeneratedOpIDInAPostCommitFailureReplaysIt(t *testing.T) {
+	e, hub, _ := amendWorld(t)
+	ctx := context.Background()
+	path := e.Store.P.HubInboxPath(hub)
+	good, rerr := os.ReadFile(path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{corrupt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := asCommand(e, userEnv).Amend(ctx, userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1})
+	if rerr != nil {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.WriteFile(path, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, ok := fault.As(err)
+	if !ok {
+		t.Fatalf("the post-commit failure: %v", err)
+	}
+	op, _ := f.Details["op_id"].(string)
+	if op == "" || !strings.HasPrefix(op, "auto:") {
+		t.Fatalf("the failure names no generated op id: %+v", f)
+	}
+	res, err := asCommand(e, userEnv).Amend(ctx, userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1, OpID: op})
+	if err != nil || !res.Replayed || res.Revision != 2 || res.Notice == nil || !res.Notice.Sent {
+		t.Fatalf("the replay with the generated op id: %+v %v", res, err)
+	}
+	if got := amendInbox(t, e, hub); !slices.Equal(got, []string{"r2 approved"}) {
+		t.Errorf("the inbox after the replay: %v", got)
+	}
 }

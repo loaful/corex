@@ -3780,9 +3780,14 @@ no seat of the Hub, keeps a request `am-N` in the Hub (numbered per Hub,
 stored under its Hub's directory hash, immutable, named by its
 `proposal_sha256`), which grants nothing. Requests on one base that ask for
 the same change (the contract's normalised digest, its releases, and its
-words) coalesce into one, and the request rings the Hub once. A revision
-decides the pending requests made on an older base: the one whose delta it is
-is approved by it, and the rest are void `stale_base`. A request or a
+words) coalesce into one, and the request rings the Hub once; the coalesced
+caller's op id is bound to the request it joined, so replaying it answers that
+request and other input under it is `op_id_reused`. What became of a request
+is derived from the revision immediately after the base it was pinned on (the
+one approval revision names its `am-N`, a direct revision answers the one
+request with its delta, the rest of that base are void `stale_base`), and the
+sweep, a close, and a replay record that derivation; a later revision never
+answers an earlier base. A request or a
 revision after a close began (`closing.json`, written before the kill) is
 refused `epic_closed`; a close voids every pending request. `epic amend
 list|show|drop` read and drop requests.

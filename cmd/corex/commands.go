@@ -638,7 +638,7 @@ func commands() []*cli.Command {
 				"a closed Epic is a conflict (epic_closed); a contract that moved is contract_drift; a contract with a SCOPE: or MODE: line is refused (OUTPUT: artifact|commit|branch|review)",
 				"the same --op-id with other input is a conflict (op_id_reused)"},
 			Examples: []string{`corex epic amend session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --goal goal-v2.md --asked "直接合进 main" --base-revision 2 --op-id me:amend-1`,
-				`corex epic amend session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --release "Reserved: merging to main=repo est7/x PR 12 base main head 0a1b2c3" --asked "merge PR 12" --base-revision 2 --op-id me:amend-2 --dry-run`},
+				`corex epic amend session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --release "Reserved: merging to main=repo acme/widgets PR 12 base main head 0a1b2c3" --asked "merge PR 12" --base-revision 2 --op-id me:amend-2 --dry-run`},
 			Run: epicAmend,
 		},
 		{

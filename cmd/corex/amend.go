@@ -35,7 +35,7 @@ func epicAmend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	if res.Notice != nil && !res.Notice.Sent {
+	if res.Notice != nil && !res.Notice.Sent && res.Notice.Reason != "superseded" {
 		c.Warn.Add(fmt.Sprintf("r%d stands; its lead was not told (%s) and reads it with epic grant on revive", res.Revision, res.Notice.Reason))
 	}
 	return cli.Result{Data: res}, nil

@@ -17,6 +17,7 @@ import (
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/delivery"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
 )
@@ -325,53 +326,47 @@ func (e Env) finishDirect(ctx context.Context, session string, k int, replayed b
 		return res, fmt.Errorf("r%d of %s cannot be read back", k, session)
 	}
 	a := rec.Proposal
-	decided, err := e.resolveRequests(ctx, chain, a, k)
+	decided, err := e.resolveRequests(ctx, chain, a.SessionID)
 	if err != nil {
-		return res, fmt.Errorf("r%d is notarized; %w (amend again to finish)", k, err)
+		return res, notarizedErr(a.SessionID, res, err)
 	}
 	if _, err := e.noteRevision(ctx, a, k); err != nil {
-		return res, fmt.Errorf("r%d is notarized; %w (amend again to finish)", k, err)
+		return res, notarizedErr(a.SessionID, res, err)
 	}
 	if err := e.reconcileAmendmentsLocked(ctx, a.SessionID, e.Now(), false); err != nil {
-		return res, fmt.Errorf("r%d is notarized; %w (amend again to finish)", k, err)
+		return res, notarizedErr(a.SessionID, res, err)
 	}
 	out, err := e.receiptOf(chain, k, replayed, res)
 	out.Voided = decided
 	return out, err
 }
 
-// resolveRequests decides every request am-N of a's Epic made on an older
-// base, as the control plane's revision k does: the one that asked for
-// exactly this change (same base, same delta) is approved by it; the rest
-// are void (stale_base). It returns those it decided.
-func (e Env) resolveRequests(ctx context.Context, chain store.GrantChain, a store.Amendment, k int) ([]string, error) {
-	all, err := e.Store.Amendments(a.SessionID)
+// notarizedErr is the refusal of a revision that stands while what follows it
+// did not finish: it names the revision, the base, and the op id that
+// finishes it, so a caller that got no result still knows how to replay it.
+func notarizedErr(session string, res AmendResult, err error) error {
+	e := fault.New(fault.FailedPrecondition, "r%d of %s is notarized; what follows it did not finish: %v", res.Revision, session, err).
+		With("revision", res.Revision).With("base_revision", res.BaseRevision).With("op_id", res.OpID)
+	if res.OpID != "" {
+		e.WithHint(fmt.Sprintf("nothing is lost: run the same command again with --op-id %s to finish r%d", res.OpID, res.Revision))
+	}
+	return e
+}
+
+// resolveRequests settles every request am-N of a's Epic the grant chain has
+// decided: the one the revision after its base answers is approved by it, and
+// the rest of that base are void (stale_base), as the chain's own derivation
+// (store.GrantChain.RequestDecision) says. A request whose decision was
+// recorded and whose Hub inbox entry was not (a run that died between them)
+// gets its entry here. It returns the requests this call recorded.
+func (e Env) resolveRequests(ctx context.Context, chain store.GrantChain, session string) ([]string, error) {
+	all, err := e.Store.Amendments(session)
 	if err != nil {
 		return nil, err
 	}
 	decided := []string{}
 	for _, s := range all {
-		if s.BaseRevision >= k {
-			continue
-		}
-		o, kept, err := e.Store.AmendOutcome(s.SessionID, s.HubDir, s.AmID)
-		if err != nil {
-			return decided, err
-		}
-		if kept && o.State != store.AmendProposed {
-			continue
-		}
-		if s.BaseGrantSHA256 == a.BaseGrantSHA256 && s.DeltaKey != "" && s.DeltaKey == a.DeltaKey {
-			if _, err := e.Store.PutAmendOutcome(s.SessionID, s.HubDir, s.AmID, store.AmendOutcome{State: store.AmendApproved, At: a.ProposedAt, Revision: k}); err != nil {
-				return decided, err
-			}
-			if _, err := e.noteAmendment(ctx, s, store.AmendApproved, k, adapterHandle, ""); err != nil {
-				return decided, err
-			}
-			decided = append(decided, s.AmID)
-			continue
-		}
-		changed, err := e.voidAmendment(ctx, chain, s, "stale_base")
+		changed, err := e.settleRequest(ctx, chain, s)
 		if err != nil {
 			return decided, err
 		}
@@ -380,6 +375,47 @@ func (e Env) resolveRequests(ctx context.Context, chain store.GrantChain, a stor
 		}
 	}
 	return decided, nil
+}
+
+// settleRequest records what the grant chain says became of request a: its
+// outcome, once, and its entry in the Hub's inbox, once. changed reports
+// whether this call recorded what the records did not hold yet. A request
+// the chain has not decided (no revision follows its base) is left alone.
+func (e Env) settleRequest(ctx context.Context, chain store.GrantChain, a store.Amendment) (bool, error) {
+	state, k, at, ok := chain.RequestDecision(a)
+	if !ok {
+		return false, nil
+	}
+	o, kept, err := e.Store.AmendOutcome(a.SessionID, a.HubDir, a.AmID)
+	if err != nil {
+		return false, err
+	}
+	changed := false
+	if !kept {
+		want := store.AmendOutcome{State: state, At: at}
+		if state == store.AmendApproved {
+			want.Revision = k
+		} else {
+			want.Reason = "stale_base"
+		}
+		if o, err = e.Store.PutAmendOutcome(a.SessionID, a.HubDir, a.AmID, want); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	if o.State == store.AmendApproved {
+		by := core.UserHandle
+		if rec := chain.RevisionOf(o.Revision); rec != nil && rec.By() != nil {
+			by = *rec.By()
+		}
+		_, added, err := e.noteAmendment(ctx, a, store.AmendApproved, o.Revision, by, "")
+		return changed || added, err
+	}
+	if o.State != store.AmendVoid {
+		return changed, nil
+	}
+	_, added, err := e.noteAmendment(ctx, a, store.AmendVoid, 0, adapterHandle, o.Reason)
+	return changed || added, err
 }
 
 // requestAmend is Amend for any Operator that is no seat of the Hub: its call
@@ -411,12 +447,42 @@ func (e Env) request(ctx context.Context, want store.Amendment, goal []byte, dry
 	if err := e.refuseClosed(want.SessionID); err != nil {
 		return res, nil, err
 	}
+	amID := ""
+	// The op id's own binding first: a request that coalesced into another's
+	// am-N answers its own op id, with its own input.
+	if want.OpID != "" {
+		op, ok, err := e.Store.AmendmentOpFor(want.HubDir, want.OpID)
+		if err != nil {
+			return res, nil, err
+		}
+		if ok {
+			if !sameOpInput(op, want) {
+				return res, nil, refusal(fault.Conflict, "op_id_reused", "--op-id %q already asked for %s, with other input", want.OpID, op.AmID)
+			}
+			a, found, err := e.Store.Amendment(op.SessionID, want.HubDir, op.AmID)
+			if err != nil {
+				return res, nil, err
+			}
+			if found {
+				fillRequest(&res, a)
+				res.Replayed = true
+				if dryRun {
+					return res, nil, nil
+				}
+				kept, _, err := e.noteAmendment(ctx, a, store.AmendProposed, 0, a.ProposedBy, "")
+				if kept != nil {
+					res.Seq = kept.Seq
+				}
+				return res, kept, err
+			}
+			amID = op.AmID // bound to a request a run reserved and never kept
+		}
+	}
 	index, err := e.Store.AmendIndex(want.HubDir)
 	if err != nil {
 		return res, nil, err
 	}
-	amID := ""
-	if i := slices.IndexFunc(index, func(x store.AmendIndexEntry) bool { return want.OpID != "" && x.OpID == want.OpID }); i >= 0 {
+	if i := slices.IndexFunc(index, func(x store.AmendIndexEntry) bool { return amID == "" && want.OpID != "" && x.OpID == want.OpID }); i >= 0 {
 		x := index[i]
 		a, ok, err := e.Store.Amendment(x.SessionID, want.HubDir, x.AmID)
 		switch {
@@ -430,7 +496,7 @@ func (e Env) request(ctx context.Context, want store.Amendment, goal []byte, dry
 			if dryRun {
 				return res, nil, nil
 			}
-			kept, err := e.noteAmendment(ctx, a, store.AmendProposed, 0, a.ProposedBy, "")
+			kept, _, err := e.noteAmendment(ctx, a, store.AmendProposed, 0, a.ProposedBy, "")
 			if kept != nil {
 				res.Seq = kept.Seq
 			}
@@ -453,21 +519,31 @@ func (e Env) request(ctx context.Context, want store.Amendment, goal []byte, dry
 		}
 	}
 	// A request on the same base asking for the same change coalesces into
-	// the one already pending: one card, presented once.
-	if pending, err := e.pendingRequest(want); err != nil {
-		return res, nil, err
-	} else if pending != nil {
-		a := *pending
-		fillRequest(&res, a)
-		res.Replayed = true
-		if dryRun {
-			return res, nil, nil
+	// the one already pending: one card, presented once. A request a run
+	// reserved for this op id is its own and joins nothing.
+	if amID == "" {
+		if pending, err := e.pendingRequest(want); err != nil {
+			return res, nil, err
+		} else if pending != nil {
+			a := *pending
+			fillRequest(&res, a)
+			res.Replayed = true
+			if dryRun {
+				return res, nil, nil
+			}
+			// Its own op id is bound to the request it coalesced into, so the
+			// same call replays that request, and other input under it conflicts.
+			if want.OpID != "" {
+				if err := e.Store.PutAmendmentOp(want.HubDir, opBinding(want.OpID, want, a.AmID)); err != nil {
+					return res, nil, err
+				}
+			}
+			kept, _, err := e.noteAmendment(ctx, a, store.AmendProposed, 0, a.ProposedBy, "")
+			if kept != nil {
+				res.Seq = kept.Seq
+			}
+			return res, kept, err
 		}
-		kept, err := e.noteAmendment(ctx, a, store.AmendProposed, 0, a.ProposedBy, "")
-		if kept != nil {
-			res.Seq = kept.Seq
-		}
-		return res, kept, err
 	}
 	if dryRun {
 		return res, nil, nil
@@ -483,8 +559,13 @@ func (e Env) request(ctx context.Context, want store.Amendment, goal []byte, dry
 	if err := e.Store.PutAmendment(a, goal); err != nil {
 		return res, nil, fmt.Errorf("keep the proposal %s: %w", amID, err)
 	}
+	if want.OpID != "" {
+		if err := e.Store.PutAmendmentOp(want.HubDir, opBinding(want.OpID, want, a.AmID)); err != nil {
+			return res, nil, fmt.Errorf("%s is kept; %w (run the same command again with --op-id %s)", a.AmID, err, a.OpID)
+		}
+	}
 	fillRequest(&res, a)
-	kept, err := e.noteAmendment(ctx, a, store.AmendProposed, 0, a.ProposedBy, "")
+	kept, _, err := e.noteAmendment(ctx, a, store.AmendProposed, 0, a.ProposedBy, "")
 	if kept != nil {
 		res.Seq = kept.Seq
 	}
@@ -693,6 +774,19 @@ func namesPath(entry, path string) bool {
 
 // sameProposal reports whether a was proposed with want's input: its Epic,
 // words, releases, contract, and source.
+// opBinding is want's op id bound to the request am that answers it, with
+// the caller's own input: a coalesced request answers its own op id.
+func opBinding(opID string, want store.Amendment, am string) store.AmendmentOp {
+	return store.AmendmentOp{OpID: opID, AmID: am, SessionID: want.SessionID, Words: want.Words, Releases: want.Releases,
+		ContractSHA256: want.ContractSHA256, SourceGoalPath: want.SourceGoalPath}
+}
+
+// sameOpInput reports whether op was bound with want's input.
+func sameOpInput(op store.AmendmentOp, want store.Amendment) bool {
+	return op.SessionID == want.SessionID && op.Words == want.Words && slices.Equal(op.Releases, want.Releases) &&
+		eqPtr(op.ContractSHA256, want.ContractSHA256) && eqPtr(op.SourceGoalPath, want.SourceGoalPath)
+}
+
 func sameProposal(a, want store.Amendment) bool {
 	return a.SessionID == want.SessionID && a.Words == want.Words && slices.Equal(a.Releases, want.Releases) &&
 		eqPtr(a.ContractSHA256, want.ContractSHA256) && eqPtr(a.SourceGoalPath, want.SourceGoalPath)
@@ -812,9 +906,28 @@ func (e Env) amendView(a store.Amendment) (AmendView, error) {
 	}
 	if c, ok, err := e.Store.GrantChain(a.SessionID); err != nil {
 		return v, err
-	} else if k := c.Approved(a.HubDir, a.AmID); ok && k > 0 {
-		// Approved by a run that died before it recorded the outcome.
-		v.State, v.Revision = store.AmendApproved, k
+	} else if ok {
+		// Decided by a run that died before it recorded the outcome: the
+		// chain's own derivation says which way.
+		state, k, at, decided := c.RequestDecision(a)
+		if !decided {
+			if k := c.Approved(a.HubDir, a.AmID); k > 0 {
+				state, decided = store.AmendApproved, true
+				if rec := c.RevisionOf(k); rec != nil {
+					at = rec.At()
+				}
+			}
+		}
+		if decided {
+			v.State, v.Revision = state, k
+			if !at.IsZero() {
+				t := at
+				v.StateAt = &t
+			}
+			if state == store.AmendVoid {
+				v.Reason, v.Revision = "stale_base", 0
+			}
+		}
 	}
 	return v, nil
 }
@@ -994,8 +1107,8 @@ func contractSyntax(goal string) error {
 	if fields[0] == "artifact" {
 		return fmt.Errorf("%w: OUTPUT: artifact writes no git ref, so it names no base", ErrUsage)
 	}
-	if !strings.HasPrefix(rest[1], "refs/") {
-		return fmt.Errorf("%w: OUTPUT: %s: base names a full ref (refs/heads/main), not %q", ErrUsage, out, rest[1])
+	if err := delivery.ValidateFullRef(rest[1]); err != nil {
+		return fmt.Errorf("%w: OUTPUT: %s: base names a full ref (refs/heads/main), not %q: %v", ErrUsage, out, rest[1], err)
 	}
 	return nil
 }
@@ -1134,6 +1247,7 @@ func (e Env) receiptOf(chain store.GrantChain, k int, replayed bool, res AmendRe
 
 func fillReceipt(res AmendResult, rec store.Revision, grantPath, sum string) AmendResult {
 	p := rec.Proposal
+	res.BaseRevision, res.BaseGrantSHA256 = rec.Supersedes.Revision, rec.Supersedes.SHA256
 	res.Revision, res.GrantPath, res.GrantSHA256, res.Contract, res.ContractSHA256 = rec.Revision, grantPath, sum, rec.Contract, rec.ContractSHA256
 	res.ProposalSHA256, res.RelayedBy, res.RelayedRole, res.RelayedAt, res.Words, res.Releases = p.ProposalSHA256, p.ProposedBy, p.ProposedRole, p.ProposedAt, p.Words, p.Releases
 	res.AmendedAt = rec.At()
@@ -1159,7 +1273,7 @@ func (e Env) recordApproved(ctx context.Context, chain store.GrantChain, k int) 
 	if b := rec.By(); b != nil {
 		by = *b
 	}
-	_, err := e.noteAmendment(ctx, a, store.AmendApproved, k, by, "")
+	_, _, err := e.noteAmendment(ctx, a, store.AmendApproved, k, by, "")
 	return err
 }
 
@@ -1168,6 +1282,10 @@ func (e Env) recordApproved(ctx context.Context, chain store.GrantChain, k int) 
 // voided it. A proposal chain holds a revision of is approved, never void:
 // its approval is recorded instead, finishing the run that made it.
 func (e Env) voidAmendment(ctx context.Context, chain store.GrantChain, a store.Amendment, reason string) (bool, error) {
+	if _, _, _, ok := chain.RequestDecision(a); ok {
+		// The chain decided this request: its decision stands, never reason.
+		return e.settleRequest(ctx, chain, a)
+	}
 	if k := chain.Approved(a.HubDir, a.AmID); k > 0 {
 		return false, e.recordApproved(ctx, chain, k)
 	}
@@ -1183,7 +1301,7 @@ func (e Env) voidAmendment(ctx context.Context, chain store.GrantChain, a store.
 	if o.State != store.AmendVoid {
 		return false, nil
 	}
-	_, err = e.noteAmendment(ctx, a, store.AmendVoid, 0, adapterHandle, o.Reason)
+	_, _, err = e.noteAmendment(ctx, a, store.AmendVoid, 0, adapterHandle, o.Reason)
 	return !kept, err
 }
 
@@ -1266,7 +1384,7 @@ func (e Env) DropAmendment(ctx context.Context, getenv func(string) string, hub,
 	switch v.State {
 	case store.AmendDropped:
 		if !dryRun {
-			_, err = e.noteAmendment(ctx, a, store.AmendDropped, 0, op.By(), "")
+			_, _, err = e.noteAmendment(ctx, a, store.AmendDropped, 0, op.By(), "")
 		}
 		return res, err
 	case store.AmendApproved:
@@ -1281,23 +1399,23 @@ func (e Env) DropAmendment(ctx context.Context, getenv func(string) string, hub,
 	if _, err := e.Store.PutAmendOutcome(a.SessionID, a.HubDir, a.AmID, store.AmendOutcome{State: store.AmendDropped, At: e.Now()}); err != nil {
 		return res, err
 	}
-	_, err = e.noteAmendment(ctx, a, store.AmendDropped, 0, op.By(), "")
+	_, _, err = e.noteAmendment(ctx, a, store.AmendDropped, 0, op.By(), "")
 	return res, err
 }
 
 // noteAmendment keeps the amendment a's state in its Hub's inbox, once
 // (amendment:<session>:<am-N>:<state>), and returns the entry.
-func (e Env) noteAmendment(ctx context.Context, a store.Amendment, state string, revision int, by core.Handle, reason string) (*store.HubInboxEntry, error) {
+func (e Env) noteAmendment(ctx context.Context, a store.Amendment, state string, revision int, by core.Handle, reason string) (*store.HubInboxEntry, bool, error) {
 	key, err := e.epicHub(a.SessionID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if key == "" || key.Dir() != a.HubDir {
 		key = core.NewHubKey("", a.HubDir)
 	}
 	seq, err := e.latestHandBackSeq(a.SessionID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var body string
 	switch state {
@@ -1310,16 +1428,16 @@ func (e Env) noteAmendment(ctx context.Context, a store.Amendment, state string,
 	case store.AmendDropped:
 		body = fmt.Sprintf("%s dropped by %s", a.AmID, by)
 	}
-	x, _, err := e.Store.AppendHubInbox(ctx, a.HubDir, store.HubInboxEntry{Epic: a.SessionID, HubKey: key, Kind: store.InboxAmendment,
+	x, added, err := e.Store.AppendHubInbox(ctx, a.HubDir, store.HubInboxEntry{Epic: a.SessionID, HubKey: key, Kind: store.InboxAmendment,
 		Subject: a.AmID + " " + state, Body: body, By: by, HandBackSeq: seq, AmendID: a.AmID, AmendState: state, GrantRevision: revision,
 		DedupeKey: "amendment:" + a.SessionID + ":" + a.AmID + ":" + state}, e.Now())
 	if err != nil {
-		return nil, fmt.Errorf("keep %s %s in the Hub's inbox: %w", a.AmID, state, err)
+		return nil, false, fmt.Errorf("keep %s %s in the Hub's inbox: %w", a.AmID, state, err)
 	}
 	if err := e.reconcileAmendmentsLocked(ctx, a.SessionID, e.Now(), false); err != nil {
-		return &x, fmt.Errorf("project %s %s to Epic state: %w", a.AmID, state, err)
+		return &x, added, fmt.Errorf("project %s %s to Epic state: %w", a.AmID, state, err)
 	}
-	return &x, nil
+	return &x, added, nil
 }
 
 // noteRevision keeps the control plane's revision k of a's Epic in the Hub's
@@ -1375,6 +1493,19 @@ func amendSummary(a store.Amendment) string {
 // amendment and every replay of one; a lead that is gone reads the revision
 // on revive.
 func (e Env) noticeRevision(ctx context.Context, res AmendResult) LeadNotice {
+	// The head is read again: a replay of a revision the grant has moved
+	// past tells the lead nothing, and the revision that was told once is
+	// not mailed again.
+	chain, err := e.grantChain(res.SessionID)
+	if err != nil {
+		return LeadNotice{Reason: err.Error()}
+	}
+	if chain.Head().Revision != res.Revision {
+		return LeadNotice{Reason: "superseded"}
+	}
+	if n, ok, err := e.Store.GrantNotice(res.SessionID, res.Revision); err == nil && ok {
+		return LeadNotice{Sent: true, Lead: n.Lead, MsgID: n.MsgID}
+	}
 	links, err := e.linksToEpic(res.SessionID)
 	if err != nil {
 		return LeadNotice{Reason: err.Error()}
@@ -1431,6 +1562,9 @@ func (e Env) noticeRevision(ctx context.Context, res AmendResult) LeadNotice {
 		return n
 	}
 	n.Sent, n.MsgID = true, sent.ID
+	if err := e.Store.PutGrantNotice(res.SessionID, store.GrantNotice{Revision: res.Revision, Lead: lead.Handle, MsgID: sent.ID, At: e.Now()}); err != nil {
+		fmt.Fprintf(Diagnostics, "notice r%d to %s: its record: %v\n", res.Revision, lead.Handle, err)
+	}
 	if err := e.ensureWaker(ctx, lead); err != nil {
 		fmt.Fprintf(Diagnostics, "notice r%d to %s: the waker: %v\n", res.Revision, lead.Handle, err)
 	}

@@ -62,14 +62,31 @@ func stateFiles(t *testing.T, e Env) map[string]string {
 func settledState(t *testing.T, e Env) map[string]string {
 	t.Helper()
 	awaitWakersStarted(t, e)
+	// A waker's log that is still empty, or a supervisor's log whose content
+	// changed since the look before, is a process still starting: the
+	// supervisor a Join starts writes its first line as it comes up.
+	sup := map[string]string{}
 	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-		logs, _ := filepath.Glob(filepath.Join(e.Paths.Logs(), "watch-*.log"))
 		pending := false
+		logs, _ := filepath.Glob(filepath.Join(e.Paths.Logs(), "watch-*.log"))
 		for _, l := range logs {
 			if st, err := os.Stat(l); err == nil && st.Size() == 0 {
 				pending = true
 			}
 		}
+		sups, _ := filepath.Glob(filepath.Join(e.Paths.Logs(), "supervisor-*.log"))
+		now := map[string]string{}
+		for _, l := range sups {
+			b, err := os.ReadFile(l)
+			if err != nil {
+				continue
+			}
+			now[l] = string(b)
+			if prev, ok := sup[l]; !ok || prev != now[l] {
+				pending = true
+			}
+		}
+		sup = now
 		if !pending {
 			break
 		}

@@ -237,6 +237,17 @@ func (p Paths) RevisionGoalPath(id string, k int) string {
 	return filepath.Join(p.grantsDir(id), fmt.Sprintf("r%d.goal.md", k))
 }
 
+// grantNoticesDir holds the record of the pointer to each revision a lead
+// was sent.
+func (p Paths) grantNoticesDir(id string) string {
+	return filepath.Join(p.SessionDir(id), "grant-notices")
+}
+
+// GrantNoticePath is the record of the notice of revision k (>= 2).
+func (p Paths) GrantNoticePath(id string, k int) string {
+	return filepath.Join(p.grantNoticesDir(id), fmt.Sprintf("r%d.json", k))
+}
+
 // amendmentsDir holds session id's proposals made through the Hub
 // directory hubDir: am-N is numbered per Hub, so two Hubs linked to one
 // Epic keep theirs apart.
@@ -311,6 +322,72 @@ func (c GrantChain) Approved(hubDir, am string) int {
 		}
 	}
 	return 0
+}
+
+// RequestDecision is what the grant chain says became of request a, derived
+// from the revision immediately after the base a was pinned on: a later
+// revision never substitutes its own delta for that one's. That revision
+// approves the request it answers (for an approval-form revision, the one
+// whose am id it carries; for a direct revision, the one whose delta it
+// carries on the same base), and every other request of that base is void
+// (stale_base). ok is false while no revision follows a's base.
+func (c GrantChain) RequestDecision(a Amendment) (state string, k int, at time.Time, ok bool) {
+	if a.BaseRevision <= 0 || a.BaseGrantSHA256 == "" {
+		return "", 0, time.Time{}, false
+	}
+	rec := c.RevisionOf(a.BaseRevision + 1)
+	if rec == nil {
+		return "", 0, time.Time{}, false
+	}
+	k, at = rec.Revision, rec.At()
+	p := rec.Proposal
+	if rec.Supersedes.SHA256 != a.BaseGrantSHA256 {
+		return AmendVoid, k, at, true
+	}
+	if rec.Approval != nil {
+		if p.AmID != "" && p.AmID == a.AmID && p.HubDir == a.HubDir {
+			return AmendApproved, k, at, true
+		}
+		return AmendVoid, k, at, true
+	}
+	if a.DeltaKey != "" && p.DeltaKey == a.DeltaKey {
+		return AmendApproved, k, at, true
+	}
+	return AmendVoid, k, at, true
+}
+
+// GrantNotice is the pointer to revision k a lead was sent, kept so a replay
+// of the revision mails the lead once.
+type GrantNotice struct {
+	Revision int         `json:"revision"`
+	Lead     core.Handle `json:"lead"`
+	MsgID    string      `json:"msg_id"`
+	At       time.Time   `json:"at"`
+}
+
+// PutGrantNotice keeps n as the notice of revision n.Revision of session id,
+// once.
+func (s Store) PutGrantNotice(id string, n GrantNotice) error {
+	if n.Revision < 2 || n.MsgID == "" {
+		return errors.New("a notice names a revision from 2 up and the message it was sent as")
+	}
+	n.At = n.At.UTC()
+	b, err := json.Marshal(n)
+	if err != nil {
+		return err
+	}
+	return writeOnce(s.P.GrantNoticePath(id, n.Revision), append(b, '\n'))
+}
+
+// GrantNotice reads the notice of revision k of session id; ok is false when
+// none is kept.
+func (s Store) GrantNotice(id string, k int) (GrantNotice, bool, error) {
+	var n GrantNotice
+	ok, err := readJSON(s.P.GrantNoticePath(id, k), &n)
+	if err != nil {
+		return n, false, fmt.Errorf("the notice of r%d of %s: %w", k, id, err)
+	}
+	return n, ok, nil
 }
 
 // GrantChain reads session id's grant chain and checks each link; ok is
@@ -666,6 +743,60 @@ func (s Store) ReserveAmendment(hubDir, session, opID string) (string, error) {
 		}
 		return id, nil
 	}
+}
+
+// AmendmentOp binds a request's --op-id to the request kept for it: the
+// canonical am-N (another request's, when this one coalesced into it) and the
+// caller's own input. A replay of the same call answers that request; other
+// input under the op id is a conflict, whether or not the request is still
+// pending.
+type AmendmentOp struct {
+	OpID           string    `json:"op_id"`
+	AmID           string    `json:"am_id"`
+	SessionID      string    `json:"session_id"`
+	Words          string    `json:"words"`
+	Releases       []Release `json:"releases"`
+	ContractSHA256 *string   `json:"contract_sha256"`
+	SourceGoalPath *string   `json:"source_goal_path"`
+}
+
+// amendOpDir holds the Hub's op id bindings, apart from the am-N index.
+func (p Paths) amendOpDir(hubDir string) string {
+	return filepath.Join(p.amendIndexDir(hubDir), "op")
+}
+
+func (p Paths) amendOpPath(hubDir, opID string) string {
+	return filepath.Join(p.amendOpDir(hubDir), ContractDigest([]byte(opID))+".json")
+}
+
+// PutAmendmentOp binds op.OpID to op.AmID under its Hub, once: an op id
+// already bound keeps its first request.
+func (s Store) PutAmendmentOp(hubDir string, op AmendmentOp) error {
+	if hubDir == "" || op.OpID == "" || op.AmID == "" || op.SessionID == "" {
+		return errors.New("an op binding needs its Hub, its op id, its request, and its session")
+	}
+	if op.Releases == nil {
+		op.Releases = []Release{}
+	}
+	b, err := json.Marshal(op)
+	if err != nil {
+		return err
+	}
+	return writeOnce(s.P.amendOpPath(hubDir, op.OpID), append(b, '\n'))
+}
+
+// AmendmentOpFor reads the binding of opID under hubDir; ok is false when
+// none is kept.
+func (s Store) AmendmentOpFor(hubDir, opID string) (AmendmentOp, bool, error) {
+	var op AmendmentOp
+	if opID == "" {
+		return op, false, nil
+	}
+	ok, err := readJSON(s.P.amendOpPath(hubDir, opID), &op)
+	if err != nil {
+		return op, false, fmt.Errorf("the op binding %s: %w", opID, err)
+	}
+	return op, ok && op.OpID == opID, nil
 }
 
 // PutAmendment keeps a as its session's proposal, with goal its --goal
