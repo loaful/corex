@@ -115,6 +115,13 @@ func (e Env) DeliveryClaim(ctx context.Context, getenv func(string) string, r De
 	if !hasLC {
 		return res, refusal(fault.NotFound, "no_epic", "%s is no Epic corex knows: it has no lifecycle", r.Session).With("kind", "session")
 	}
+	// A seat of a Hub claims the delivery of its own Hub's Epics alone: the
+	// Epic's lifecycle names the Hub the seat speaks for. (A channel seat's
+	// target is checked by authorizeEpic the same way; a pane personal
+	// agent's link checks are this command's own.)
+	if dir, ok := op.seatHub(); ok && (lc.Hub == "" || !sameHubDir(lc.Hub.Dir(), dir)) {
+		return res, refusal(fault.PermissionDenied, "refused", "%s speaks for the Hub %s, and %s is no Epic of it", op.Seat(), dir, r.Session)
+	}
 	if lc.State == store.EpicClosed {
 		return res, refusal(fault.Conflict, "epic_closed", "%s is closed: there is nothing to deliver", r.Session)
 	}

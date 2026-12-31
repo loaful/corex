@@ -3,8 +3,6 @@ package store
 import (
 	"encoding/json/jsontext"
 	"errors"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -60,13 +58,4 @@ func (s Store) PutDeliveryClaim(c DeliveryClaim) error {
 		return errors.New("a delivery claim needs its Epic's session")
 	}
 	return writeJSON(s.P.deliveryClaimPath(c.SessionID), c)
-}
-
-// EndDeliveryClaim drops the delivery claim of the Epic session id, if it has
-// one.
-func (s Store) EndDeliveryClaim(id string) error {
-	if err := os.Remove(s.P.deliveryClaimPath(id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
 }

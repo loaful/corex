@@ -90,3 +90,34 @@ revision is a new hand-back). A revision past the head is
 below the head (`stale_hand_back`), `--force` included. Closing voids the pending amendments. Once a
 close began, the hand-back it checked is final: a new one is refused
 (`epic_closed`).
+
+## Claiming the delivery
+
+Landing a verified hand-back is one seat's claim on it, taken before anything
+leaves for `origin/main`:
+
+```bash
+corex epic delivery-claim <session_id> --expected-seq <n> --expected-digest <sha> --work-epoch <n> --op-id <id>
+```
+
+A Control-Plane seat alone claims it: the user's own shell, a pane's personal
+agent of the Epic's Hub, or a registered endpoint of it. Under the Epic's
+lifecycle lock the claim names the published hand-back (`hand_back_mismatch`
+for another, `no_hand_back` for none) and the grant head it was verified
+against: a hand-back an amendment left below the head is `stale_hand_back`
+(`head_revision`, `hand_back_revision`), and an Epic closed or closing is
+`epic_closed` or `epic_closing` before the hand-back is judged at all; the
+chain must hold (`no_grant`, `grant_chain_broken`).
+
+An automated seat names the work epoch it claims under, the highest an
+escalation of the Epic reached (`work_epoch` in `epic state`): without it the
+claim is `work_epoch_required`, and one naming an epoch an escalation since
+advanced is `stale_work_epoch`. The user's own shell may omit it and takes the
+epoch as it stands.
+
+While the claim stands the publication is in flight: a second claim is
+`publication_in_flight`, naming the claim's `owner` and `op_id`; the same
+request with the same `--op-id` replays (`replayed: true`). The claim stands
+for the hand-back, grant head, and owner it names: an amendment, a new
+hand-back, or a takeover of the Epic ends it, and the delivery is claimed
+again on what stands.
