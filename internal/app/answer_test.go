@@ -736,9 +736,16 @@ func TestAnAnswerThatEndedTheStopGoesOnAfterItsSendDied(t *testing.T) {
 		t.Fatalf("the question after the refusal: %+v", it)
 	}
 	// The very stop it ended still standing (a send that died before ending
-	// it, or one that failed and put it back): the retry ends it and mails.
+	// it, or one that failed and put it back, as restoreStop does): the retry
+	// ends it and mails.
 	e, q, req = crashAt(t, own)
-	if err := e.Store.PutEpicStop(own); err != nil {
+	end, has, err := e.Store.EpicStopEnd("session:e")
+	if err != nil || !has {
+		t.Fatalf("the stop end record: %+v %v %v", end, has, err)
+	}
+	back := own
+	back.Epoch = end.Stop.Epoch
+	if err := e.Store.PutEpicStopIfNone(back); err != nil {
 		t.Fatal(err)
 	}
 	res, err = e.SendToLead(context.Background(), userEnv, req)

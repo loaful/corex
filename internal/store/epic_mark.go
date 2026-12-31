@@ -55,6 +55,12 @@ type EpicStop struct {
 	SessionID string      `json:"session_id"`
 	By        core.Handle `json:"by"`
 	At        time.Time   `json:"at"`
+	// Epoch numbers the Epic's stop transitions: the store gives each stop
+	// it records the next one, and a clear keeps the epoch of the stop it
+	// cleared. A stop set again after a clear is another epoch, so a stop
+	// and its clear can never be taken for a later pair with the same words
+	// and time (the ABA a blind clear would take).
+	Epoch int64 `json:"epoch,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
 }
@@ -69,9 +75,34 @@ func (s Store) EpicStop(id string) (EpicStop, bool, error) {
 }
 
 // Same reports whether two stops are the same stop of an Epic: a stop's
-// identity is when it was set and by whom.
+// identity is the time it was set, by whom, and the epoch the store gave it —
+// the epoch tells two stops set at one moment by one hand apart, so a stop
+// that ended cannot be taken for the one that replaced it. A stop named
+// without an epoch (a record an older corex wrote, and no stop the store
+// recorded since) is the stop its words name.
 func (st EpicStop) Same(o EpicStop) bool {
-	return st.At.Equal(o.At) && st.By == o.By
+	if !st.At.Equal(o.At) || st.By != o.By {
+		return false
+	}
+	return st.Epoch == o.Epoch || st.Epoch == 0 || o.Epoch == 0
+}
+
+// nextStopEpoch is the epoch of the Epic's next stop transition: one past
+// every stop the record holds or last cleared. The caller holds the stop's
+// change lock.
+func (s Store) nextStopEpoch(id string) (int64, error) {
+	var last int64
+	if st, ok, err := s.EpicStop(id); err != nil {
+		return 0, err
+	} else if ok && st.Epoch > last {
+		last = st.Epoch
+	}
+	if end, ok, err := s.EpicStopEnd(id); err != nil {
+		return 0, err
+	} else if ok && end.Stop.Epoch > last {
+		last = end.Stop.Epoch
+	}
+	return last + 1, nil
 }
 
 // PutEpicStop records st as its session's standing stop, under the stop's
@@ -85,6 +116,11 @@ func (s Store) PutEpicStop(st EpicStop) error {
 		return err
 	}
 	defer unlock()
+	epoch, err := s.nextStopEpoch(st.SessionID)
+	if err != nil {
+		return err
+	}
+	st.Epoch = epoch
 	return writeJSON(s.P.stopPath(st.SessionID), st)
 }
 
@@ -103,6 +139,17 @@ func (s Store) PutEpicStopIfNone(st EpicStop) error {
 	defer unlock()
 	if _, ok, err := s.EpicStop(st.SessionID); err != nil || ok {
 		return err
+	}
+	// The stop put back is the very stop that was cleared, epoch and all
+	// (what a message that was not mailed restores, and what the fence of a
+	// reply that ended it accepts); a stop named without an epoch is a stop
+	// set now.
+	if st.Epoch == 0 {
+		epoch, err := s.nextStopEpoch(st.SessionID)
+		if err != nil {
+			return err
+		}
+		st.Epoch = epoch
 	}
 	return writeJSON(s.P.stopPath(st.SessionID), st)
 }

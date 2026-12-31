@@ -193,9 +193,20 @@ func (e Env) projectStop(ctx context.Context, session string, at time.Time) erro
 		}
 		if !stands {
 			x.Stopped = nil
+			// The epoch of the stop that was cleared: the record says which
+			// transition of the stop it has seen, so a stop set again after
+			// this one is another epoch.
+			end, has, err := e.Store.EpicStopEnd(session)
+			if err != nil {
+				return err
+			}
+			if has {
+				x.StopEpoch = end.Stop.Epoch
+			}
 		} else {
 			standing := stop
 			x.Stopped = &standing
+			x.StopEpoch = stop.Epoch
 		}
 		x.Note(at, targets, change)
 		return nil
@@ -210,7 +221,7 @@ func stopChange(stands bool, stop store.EpicStop, was *store.EpicStop) (store.Ch
 		return store.Change{Kind: store.JournalUpsert, Event: epicEventStopped}, true
 	case !stands && was != nil:
 		return store.Change{Kind: store.JournalUpsert, Event: epicEventResumed}, true
-	case stands && (was.By != stop.By || !was.At.Equal(stop.At)):
+	case stands && (was.By != stop.By || !was.At.Equal(stop.At) || was.Epoch != stop.Epoch):
 		return store.Change{Kind: store.JournalUpsert, Event: epicEventReplaced}, true
 	}
 	return store.Change{}, false

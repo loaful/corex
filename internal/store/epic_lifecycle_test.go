@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,5 +96,54 @@ func TestPutEpicStopIfNoneKeepsAStandingStop(t *testing.T) {
 	}
 	if st, ok, err := s.EpicStop("session:1"); err != nil || !ok || !st.Same(later) {
 		t.Fatalf("the stop set since: %+v %v %v", st, ok, err)
+	}
+}
+
+// A stop set again after its clear is another stop, though it is set by one
+// hand at one time: the epoch the store gives each stop keeps a stale clear
+// from lifting the stop that replaced the one it expected.
+func TestAStopSetAgainIsAnotherStop(t *testing.T) {
+	s := Store{P: Paths{Home: t.TempDir()}}
+	ctx := context.Background()
+	at := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	st := EpicStop{SessionID: "session:1", By: "claude-01", At: at}
+	if err := s.PutEpicStop(st); err != nil {
+		t.Fatal(err)
+	}
+	first, ok, err := s.EpicStop("session:1")
+	if err != nil || !ok || first.Epoch != 1 {
+		t.Fatalf("the first stop: %+v %v %v", first, ok, err)
+	}
+	if err := s.EndEpicStop(ctx, "session:1", StopClearer{Agent: "claude-01"}, at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutEpicStop(st); err != nil {
+		t.Fatal(err)
+	}
+	second, ok, err := s.EpicStop("session:1")
+	if err != nil || !ok || second.Epoch != first.Epoch+1 {
+		t.Fatalf("the stop set again: %+v %v %v", second, ok, err)
+	}
+	if second.Same(first) {
+		t.Fatalf("the stop set again is the stop it replaced: %+v", second)
+	}
+	cleared, _, err := s.EndEpicStopIf(ctx, "session:1", first, StopClearer{Agent: "claude-01"}, at.Add(2*time.Minute))
+	if err != nil || cleared {
+		t.Fatalf("a clear expecting the stop that ended: cleared %v, err %v", cleared, err)
+	}
+	if cur, ok, err := s.EpicStop("session:1"); err != nil || !ok || cur.Epoch != second.Epoch {
+		t.Fatalf("the stop after the stale clear: %+v %v %v", cur, ok, err)
+	}
+	// The stop put back as the very stop it was keeps its epoch: a message
+	// that was not mailed puts back what it ended, and the fence of the reply
+	// that ended it still accepts it.
+	if err := s.EndEpicStop(ctx, "session:1", StopClearer{Agent: "claude-01"}, at.Add(3*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutEpicStopIfNone(second); err != nil {
+		t.Fatal(err)
+	}
+	if cur, ok, err := s.EpicStop("session:1"); err != nil || !ok || !cur.Same(second) || cur.Epoch != second.Epoch {
+		t.Fatalf("the stop put back: %+v %v %v", cur, ok, err)
 	}
 }

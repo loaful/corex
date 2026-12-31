@@ -284,3 +284,74 @@ func watchText(res app.HubWatchResult) func(io.Writer) error {
 		return err
 	}
 }
+
+// hubClaim takes the one claim on an open occurrence (app.ClaimIntervention).
+func hubClaim(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	env, op, err := operator(c)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	env = onServer(env, c, op.Loc.Server)
+	ctx, cancel := within(c, 30*time.Second)
+	defer cancel()
+	res, err := env.ClaimIntervention(ctx, c.Getenv, app.InterventionClaimRequest{
+		Hub: in.Str("hub"), Occurrence: in.Arg("intervention"), DryRun: in.DryRun()})
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: res}, nil
+}
+
+// hubEscalate hands an open occurrence to the human queue with its handoff
+// (app.EscalateIntervention).
+func hubEscalate(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	summary, err := readText(in.Str("summary"), c.Stdin)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	env, op, err := operator(c)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	env = onServer(env, c, op.Loc.Server)
+	ctx, cancel := within(c, 30*time.Second)
+	defer cancel()
+	res, err := env.EscalateIntervention(ctx, c.Getenv, app.InterventionEscalateRequest{
+		Hub: in.Str("hub"), Occurrence: in.Arg("intervention"), Summary: summary,
+		Choices: listOf(in.Str("choices")), Blocked: listOf(in.Str("blocked")), Checks: listOf(in.Str("checks")),
+		ChecksOK: in.Bool("checks-ok"), HandBackSeq: in.Int("hand-back-seq"), HandBackDigest: in.Str("hand-back-digest"),
+		DryRun: in.DryRun()})
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: res}, nil
+}
+
+// hubDelivery reports the endpoint's attempt on the one delivery slot of an
+// open occurrence (app.ReportDelivery).
+func hubDelivery(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	env, op, err := operator(c)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	env = onServer(env, c, op.Loc.Server)
+	ctx, cancel := within(c, 30*time.Second)
+	defer cancel()
+	res, err := env.ReportDelivery(ctx, c.Getenv, app.DeliveryRequest{
+		Hub: in.Str("hub"), Occurrence: in.Arg("intervention"), State: in.Str("state"), Ref: in.Str("ref"), DryRun: in.DryRun()})
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: res}, nil
+}
+
+// listOf splits a comma-separated flag value into its trimmed items.
+func listOf(s string) []string {
+	var out []string
+	for _, x := range strings.Split(s, ",") {
+		if x = strings.TrimSpace(x); x != "" {
+			out = append(out, x)
+		}
+	}
+	return out
+}
