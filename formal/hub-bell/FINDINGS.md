@@ -75,3 +75,32 @@ take. `HubBellQuiet.cfg` and `HubBellTwoEntries.cfg` take smaller bounds and
 no liveness, which `HubBell.cfg` covers. One ringer at a time models
 `LockNotify`. The sweep's cutoff, `settled_through`, and `waiting.json`, the
 bell's table, and the triage body are checked by Go tests, not here.
+
+## Timing
+
+TLC's liveness check is single-threaded: it costs a fixed tableau over the
+fairness assumptions plus a pass per state, so a configuration that carries a
+temporal property pays for its whole state space. `HubBell.cfg` (521,728
+distinct states) and `HubBellProject.cfg` (424,346) carried three temporal
+properties each and took 48s together.
+
+Those two configurations now list the invariants and the action property
+`NoAutoResendWhenAmbiguous` only, and the temporal properties (`HeardOrShown`,
+`OwnerHears`) run in four configurations that keep the retry epoch
+(`MaxEpoch = 2`) with one failure kind at a time:
+
+| Configuration | Distinct | Seconds |
+| --- | ---: | ---: |
+| `HubBell` (invariants + action property) | 521,728 | 5.8 |
+| `HubBellProject` (invariants + action property) | 424,346 | 5.4 |
+| `HubBellLivenessCrash` (crash, retry epoch) | 100,076 | 13.1 |
+| `HubBellProjectLivenessCrash` (crash, retry epoch) | 89,726 | 12.5 |
+| `HubBellLivenessNotice` (failed post and notice) | 9,132 | 2.6 |
+| `HubBellProjectLivenessNotice` (failed post and notice) | 5,596 | 2.1 |
+| `HubBellTwoEntries` | 373,304 | 8.5 |
+
+The full product of the failure axes is checked for the invariants and the
+action property; the temporal properties are checked with each failure kind
+and with the retry epoch. All four positive configurations and all seven
+negative controls stay in the suite; the controls still fail their named
+properties. Suite wall: 48s -> 13.6s on a 15-core M5 Pro.
