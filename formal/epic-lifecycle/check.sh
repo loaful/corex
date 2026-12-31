@@ -43,6 +43,9 @@ if [ "$#" -gt 0 ]; then
 		if [ ! -f "$cfg" ] && [ -f "$script_dir/$cfg" ]; then
 			cfg="$script_dir/$cfg"
 		fi
+		if [ ! -f "$cfg" ] && [ -f "$script_dir/$cfg.cfg" ]; then
+			cfg="$script_dir/$cfg.cfg"
+		fi
 		if [ ! -f "$cfg" ]; then
 			printf 'error: TLC config not found: %s\n' "$arg" >&2
 			exit 2

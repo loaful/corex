@@ -166,33 +166,43 @@ tlc_init() {
 	[ -n "$tmp_base" ] || tmp_base="/"
 	TLC_TMP="$(mktemp -d "$tmp_base/tlc-suite.XXXXXX")"
 	TLC_JOB_N=0
-	TLC_DIRECT_MB=""
+	: "${TLC_DIRECT_MB:=}"
 }
 
-# tlc_kill_tree <pid> <signal>: send <signal> to <pid> and every descendant.
+# tlc_tree_pids <pid>: print <pid> and every descendant, one per line.
 # pgrep -P walks the tree (macOS and Linux), so a shell wrapper used as
-# JAVA_BIN and anything it spawns die with it.
-tlc_kill_tree() {
-	local pid="$1" sig="$2" child
+# JAVA_BIN and anything it spawns are found with it.
+tlc_tree_pids() {
+	local pid="$1" child
 	[ -n "$pid" ] || return 0
+	printf '%s\n' "$pid"
 	if command -v pgrep >/dev/null 2>&1; then
 		for child in $(pgrep -P "$pid" 2>/dev/null || true); do
-			tlc_kill_tree "$child" "$sig"
+			tlc_tree_pids "$child"
 		done
 	fi
-	kill "-$sig" "$pid" 2>/dev/null || true
 }
 
-# tlc_terminate <pid>: TERM the tree, wait up to 3s, then KILL what is left.
+# tlc_terminate <pid>: TERM the process tree, wait up to 3s, then KILL.
+# The tree is walked once before the first signal: a descendant that ignores
+# TERM and is reparented when its parent exits is no longer under <pid>, so
+# the second pass alone would miss it. The snapshot is signalled again on the
+# escalation, together with anything new that still hangs off <pid>.
 tlc_terminate() {
-	local pid="$1" n=0
+	local pid="$1" n=0 p snap later
 	[ -n "$pid" ] || return 0
-	tlc_kill_tree "$pid" TERM
+	snap="$(tlc_tree_pids "$pid" | tr '\n' ' ')"
+	for p in $snap; do
+		kill -TERM "$p" 2>/dev/null || true
+	done
 	while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 30 ]; do
 		sleep 0.1
 		n=$((n + 1))
 	done
-	tlc_kill_tree "$pid" KILL
+	later="$(tlc_tree_pids "$pid" | tr '\n' ' ')"
+	for p in $snap $later; do
+		kill -KILL "$p" 2>/dev/null || true
+	done
 }
 
 # tlc_stop_running: stop every run still alive (pid files left in TLC_TMP).
@@ -429,10 +439,13 @@ tlc_pool() {
 		tlc_result "$id"
 		if [ "$tlc_verdict" != "pass" ]; then
 			if [ "$failed" -eq 0 ]; then
-				case "$tlc_verdict:$tlc_rc" in
-				timeout:* | *:'' | *[!0-9]:* | *:0) status=1 ;;
-				*) status="$tlc_rc" ;;
-				esac
+				status="$tlc_rc"
+				case "$tlc_rc" in
+				'' | *[!0-9]*) status=1 ;;
+			esac
+				if [ "$tlc_verdict" = "timeout" ] || [ "$status" -eq 0 ]; then
+					status=1
+				fi
 			fi
 			failed=$((failed + 1))
 			tlc_fail_detail "$id"
