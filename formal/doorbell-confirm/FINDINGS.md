@@ -203,3 +203,17 @@ Finding 5 stays open: a panic or a kill still leaves no trace `core.Stuck` reads
 ### What Is Missing
 
 A Rex write that applies only if the block's `program_status` is unchanged (its root record's `updated_at` still the one the caller read). One more look only narrows the window. `./formal/doorbell-confirm/check.sh --unfenced-write` keeps the counterexample reproducible (exit 13).
+
+## Timing
+
+The frozen-OSC starvation property
+(`[]((unread /\ oscMode = "frozen_working") => <>Resolved)`) runs in
+`DoorbellConfirmFrozenOSC.cfg`, which is the in-adapter configuration with
+`OSCModes = {"frozen_working"}` (the only mode the property talks about):
+187,646 distinct states, 15.2s in the suite. The full-product configurations keep the
+invariants and the other temporal properties; `NoPermanentSilentStarvation`
+(`[](unread => <>Resolved)`) is checked at the full product and implies the
+frozen-OSC property. TLC's liveness check for the frozen-OSC property over the
+full OSC-mode product costs 28s by itself, and 45-55s for
+`NoPermanentSilentStarvation` over the same 1.2M states. The suite (six configurations) runs
+in 40s, down from 50s.
