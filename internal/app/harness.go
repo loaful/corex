@@ -40,13 +40,12 @@ func procExeBase(exe string) string {
 }
 
 // runtimeProcName reports the script runtime or wrapper name p executes, if
-// any. On Linux both comm and argv[0] can be rewritten via process.title (and
-// node's comm defaults to "MainThread"), so the kernel executable path Exe is
-// checked first, then Name, then argv[0].
+// any. Invocation names (Name, then argv[0]) are checked before the kernel
+// executable path Exe so symlinked wrappers such as Linux bunx (comm="bunx",
+// exe="/usr/local/bin/bun") keep their own argv parser; Exe is the fallback
+// when process.title overwrote comm and argv[0] (or Linux node kept comm
+// "MainThread").
 func runtimeProcName(p proc) (string, bool) {
-	if exe := procExeBase(p.Exe); isRuntimeProcess(exe) {
-		return exe, true
-	}
 	name := strings.TrimPrefix(p.Name, "-")
 	if isRuntimeProcess(name) {
 		return name, true
@@ -56,6 +55,9 @@ func runtimeProcName(p proc) (string, bool) {
 		if isRuntimeProcess(name) {
 			return name, true
 		}
+	}
+	if exe := procExeBase(p.Exe); isRuntimeProcess(exe) {
+		return exe, true
 	}
 	return "", false
 }

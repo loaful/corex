@@ -49,6 +49,8 @@ func TestHarnessProcessRuntimeArgv(t *testing.T) {
 		{"linux MainThread process.title pi", proc{PID: fakePID + 7004, Name: "MainThread", Args: []string{"pi"}}, core.Pi},
 		{"linux truncated comm path title with node exe", proc{PID: fakePID + 7004, Name: "/usr/local/bin/", Exe: "/usr/bin/node", Args: []string{"/usr/local/bin/pi"}}, core.Pi},
 		{"linux deleted node exe with path title", proc{PID: fakePID + 7004, Name: "/usr/local/bin/", Exe: "/usr/bin/node (deleted)", Args: []string{"/usr/local/bin/pi"}}, core.Pi},
+		{"linux symlinked bunx with bun exe and -p flag", proc{PID: fakePID + 7004, Name: "bunx", Exe: "/usr/local/bin/bun", Args: []string{"/usr/local/bin/bunx", "-p", "review-ancestry", "codex"}}, core.Codex},
+		{"linux MainThread bunx argv0 with bun exe and -p flag", proc{PID: fakePID + 7004, Name: "MainThread", Exe: "/usr/local/bin/bun", Args: []string{"/usr/local/bin/bunx", "-p", "review-ancestry", "codex"}}, core.Codex},
 	}
 	for _, tc := range harnesses {
 		t.Run("harness/"+tc.name, func(t *testing.T) {
