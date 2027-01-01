@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -148,5 +149,90 @@ func TestAStopSetAgainIsAnotherStop(t *testing.T) {
 	}
 	if cur, ok, err := s.EpicStop("session:1"); err != nil || !ok || !cur.Same(second) || cur.Epoch != second.Epoch {
 		t.Fatalf("the stop put back: %+v %v %v", cur, ok, err)
+	}
+}
+
+// PutEpicLifecycle persists closed_hand_back_seq and closed_hand_back_digest
+// only on a closed Epic with a complete positive pin, omits both on unpinned
+// closes, reads pre-upgrade lifecycle.json files without them cleanly as zero,
+// and rejects half-pins, negative seqs, or pins on non-closed states.
+func TestEpicLifecycleClosePinPersistenceAndValidation(t *testing.T) {
+	s := Store{P: Paths{Home: t.TempDir()}}
+	at := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	digest := HandBackDigest("## Review queue\n- S1 merged\n")
+
+	pinned := EpicLifecycle{
+		SessionID:            "session:pinned",
+		State:                EpicClosed,
+		CloseOpID:            "op-pinned",
+		ClosedHandBackSeq:    2,
+		ClosedHandBackDigest: digest,
+		ClosedAt:             &at,
+		UpdatedAt:            at,
+	}
+	if err := s.PutEpicLifecycle(pinned); err != nil {
+		t.Fatalf("put pinned closed lifecycle: %v", err)
+	}
+	got, ok, err := s.EpicLifecycle("session:pinned")
+	if err != nil || !ok || got.ClosedHandBackSeq != 2 || got.ClosedHandBackDigest != digest {
+		t.Fatalf("read pinned closed lifecycle: %+v %v %v", got, ok, err)
+	}
+	pinnedDoc := docAt(t, s.P.lifecyclePath("session:pinned"))
+	if pinnedDoc["closed_hand_back_seq"] != float64(2) || pinnedDoc["closed_hand_back_digest"] != digest {
+		t.Fatalf("pinned lifecycle JSON: %+v", pinnedDoc)
+	}
+
+	unpinned := EpicLifecycle{
+		SessionID: "session:unpinned",
+		State:     EpicClosed,
+		CloseOpID: "op-unpinned",
+		ClosedAt:  &at,
+		UpdatedAt: at,
+	}
+	if err := s.PutEpicLifecycle(unpinned); err != nil {
+		t.Fatalf("put unpinned closed lifecycle: %v", err)
+	}
+	unpinnedDoc := docAt(t, s.P.lifecyclePath("session:unpinned"))
+	if _, has := unpinnedDoc["closed_hand_back_seq"]; has {
+		t.Errorf("unpinned lifecycle JSON leaked closed_hand_back_seq: %+v", unpinnedDoc)
+	}
+	if _, has := unpinnedDoc["closed_hand_back_digest"]; has {
+		t.Errorf("unpinned lifecycle JSON leaked closed_hand_back_digest: %+v", unpinnedDoc)
+	}
+
+	// Backward compatibility: older lifecycle.json lacking the new fields reads cleanly as zero.
+	legacyPath := s.P.lifecyclePath("session:legacy")
+	if err := os.MkdirAll(filepath.Dir(legacyPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacyBytes, err := json.Marshal(map[string]any{
+		"session_id":  "session:legacy",
+		"state":       EpicClosed,
+		"close_op_id": "op-legacy",
+		"closed_at":   at,
+		"updated_at":  at,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyPath, legacyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacy, ok, err := s.EpicLifecycle("session:legacy")
+	if err != nil || !ok || legacy.State != EpicClosed || legacy.CloseOpID != "op-legacy" || legacy.ClosedHandBackSeq != 0 || legacy.ClosedHandBackDigest != "" {
+		t.Fatalf("read legacy closed lifecycle: %+v %v %v", legacy, ok, err)
+	}
+
+	// Store invariant: reject half-pins, negative seq, and pins on non-closed states.
+	for name, bad := range map[string]EpicLifecycle{
+		"seq without digest": {SessionID: "session:bad", State: EpicClosed, ClosedHandBackSeq: 1, UpdatedAt: at},
+		"digest without seq": {SessionID: "session:bad", State: EpicClosed, ClosedHandBackDigest: digest, UpdatedAt: at},
+		"negative seq":       {SessionID: "session:bad", State: EpicClosed, ClosedHandBackSeq: -1, ClosedHandBackDigest: digest, UpdatedAt: at},
+		"non-closed opened":  {SessionID: "session:bad", State: EpicOpened, ClosedHandBackSeq: 1, ClosedHandBackDigest: digest, UpdatedAt: at},
+		"non-closed hb":      {SessionID: "session:bad", State: EpicHandBack, ClosedHandBackSeq: 1, ClosedHandBackDigest: digest, UpdatedAt: at},
+	} {
+		if err := s.PutEpicLifecycle(bad); err == nil {
+			t.Errorf("%s: PutEpicLifecycle succeeded, want validation error", name)
+		}
 	}
 }

@@ -262,6 +262,7 @@ VARIABLES
     \* ---------------------------------------------------------------------
     closeOpPin,          \* [CloseOps -> Pins]: EpicOpRecord.ExpectedSeq/ExpectedDigest
     closeCurPin,         \* Pins: the in-flight unkeyed close's pin (NOPIN for a keyed one, whose pin is its record's)
+    lcClosedPin,         \* [Sessions -> Pins]: EpicLifecycle.ClosedHandBackSeq/ClosedHandBackDigest persisted on close
     reworkSeq,           \* 0..MaxSeq: EpicLifecycle.ReworkSeq on PrimarySession (settled post-hand-back rework)
     reworkPending        \* 0..MaxSeq: EpicLifecycle.ReworkPending on PrimarySession (in-flight / crashed relay)
 
@@ -292,7 +293,7 @@ deliveryVars == <<workEpoch, claimState, claimRev, claimSeq, claimDigest, claimE
 
 attentionVars == <<attentionKept, attentionAfterFence>>
 
-pinVars == <<closeOpPin, closeCurPin, reworkSeq, reworkPending>>
+pinVars == <<closeOpPin, closeCurPin, lcClosedPin, reworkSeq, reworkPending>>
 
 vars == <<coreVars, slotVars, grantVars, deliveryVars, attentionVars, pinVars>>
 
@@ -545,6 +546,7 @@ Init ==
     /\ attentionAfterFence = FALSE
     /\ closeOpPin = [c \in CloseOps |-> NOPIN]
     /\ closeCurPin = NOPIN
+    /\ lcClosedPin = [s \in Sessions |-> NOPIN]
     /\ reworkSeq = 0
     /\ reworkPending = 0
 
@@ -1287,7 +1289,7 @@ HandBackListInLifecycle(d, hop, rev) ==
         revivedClosed, closeReviveOverlap, unlinkEffective,
         slotVars, grantHead, amDone, amBase, closingFence, workEpoch, claimRev, claimSeq, claimDigest,
         claimEpoch, attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated,
-        closeOpEpoch, closeCurEpoch, attentionVars, closeOpPin, closeCurPin
+        closeOpEpoch, closeCurEpoch, attentionVars, closeOpPin, closeCurPin, lcClosedPin
        >>
 
 \* HandBackStoreListed: stores the already-listed hand-back into hand-back.json
@@ -1422,7 +1424,7 @@ CloseStartWithOp(cid, s, p, we) ==
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
         slotVars, grantVars, workEpoch, claimState, claimRev, claimSeq, claimDigest, claimEpoch,
         attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated, closeCurEpoch,
-        attentionVars, closeCurPin, reworkSeq, reworkPending
+        attentionVars, closeCurPin, lcClosedPin, reworkSeq, reworkPending
        >>
 
 \* CloseStartNoOp: unkeyed operator `epic close <session>` (OpID = "").
@@ -1465,7 +1467,7 @@ CloseStartNoOp(s, p, we) ==
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
         slotVars, grantVars, workEpoch, claimState, claimRev, claimSeq, claimDigest, claimEpoch,
         attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated, closeOpEpoch,
-        attentionVars, closeOpPin, reworkSeq, reworkPending
+        attentionVars, closeOpPin, lcClosedPin, reworkSeq, reworkPending
        >>
 
 \* CloseFence: finishClose, under LockEpicLifecycle, writes closing.json
@@ -1624,6 +1626,7 @@ CloseWriteTombstone ==
           /\ lcState' = [lcState EXCEPT ![s] = newSt]
           /\ lcOpenOp' = [lcOpenOp EXCEPT ![s] = IF @ = NONE THEN OwnerOpenOp(s) ELSE @]
           /\ lcClosedLinks' = [lcClosedLinks EXCEPT ![s] = @ \cup closeSnapLinks]
+          /\ lcClosedPin' = [lcClosedPin EXCEPT ![s] = IF lcState[s] # "closed" THEN CurClosePin ELSE @]
           /\ everClosed' = everClosed \cup {s}
           /\ maxLCRankSeen' = [maxLCRankSeen EXCEPT ![s] = IF LCRank(newSt) > @ THEN LCRank(newSt) ELSE @]
           /\ IF closeCurOp = NONE
@@ -1690,7 +1693,7 @@ CloseCrashMidOp ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, deliveryVars, attentionVars, closeOpPin, reworkSeq, reworkPending
+        slotVars, grantVars, deliveryVars, attentionVars, closeOpPin, lcClosedPin, reworkSeq, reworkPending
        >>
 
 \* =========================================================================
@@ -2190,7 +2193,7 @@ BeginRework ==
     /\ claimState' = VoidClaim(claimState)
     /\ UNCHANGED <<coreVars, slotVars, grantVars, workEpoch, claimRev, claimSeq, claimDigest, claimEpoch,
                    attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated,
-                   closeOpEpoch, closeCurEpoch, attentionVars, closeOpPin, closeCurPin>>
+                   closeOpEpoch, closeCurEpoch, attentionVars, closeOpPin, closeCurPin, lcClosedPin>>
 
 CommitRework ==
     /\ ModelRework
@@ -2201,7 +2204,7 @@ CommitRework ==
     /\ reworkPending > 0
     /\ reworkSeq' = ActiveReworkSeq
     /\ reworkPending' = 0
-    /\ UNCHANGED <<coreVars, slotVars, grantVars, deliveryVars, attentionVars, closeOpPin, closeCurPin>>
+    /\ UNCHANGED <<coreVars, slotVars, grantVars, deliveryVars, attentionVars, closeOpPin, closeCurPin, lcClosedPin>>
 
 AbortRework ==
     /\ ModelRework
@@ -2211,7 +2214,7 @@ AbortRework ==
     /\ lcState[PrimarySession] # "closed"
     /\ reworkPending > 0
     /\ reworkPending' = 0
-    /\ UNCHANGED <<coreVars, slotVars, grantVars, deliveryVars, attentionVars, closeOpPin, closeCurPin, reworkSeq>>
+    /\ UNCHANGED <<coreVars, slotVars, grantVars, deliveryVars, attentionVars, closeOpPin, closeCurPin, lcClosedPin, reworkSeq>>
 
 \* Done: valid quiescent step when LockEpicLifecycle is free (no lock-held
 \* process is stuck), so TLC still catches any lock-held deadlock while
@@ -2598,6 +2601,12 @@ HandBackFrozenAfterFence ==
 ClosePinHonored ==
     /\ (epicLock = "close" /\ closePC # "idle") => PinMatches(closeCurSess, CurClosePin)
     /\ \A c \in CloseOps : closeOpState[c] = "closed" => PinMatches(closeOpSess[c], closeOpPin[c])
+    /\ \A s \in Sessions : lcClosedPin[s] # NOPIN => (lcState[s] = "closed" /\ PinMatches(s, lcClosedPin[s]))
+
+\* Once a session's lifecycle reaches "closed", its persisted close hand-back
+\* pin (whether pinned or NOPIN) never changes.
+ClosedPinImmutable ==
+    [][\A s \in Sessions : lcState[s] = "closed" => lcClosedPin'[s] = lcClosedPin[s]]_vars
 
 \* No new attention row is kept once a close fenced or closed PrimarySession
 \* (refuseClosed under LockEpicLifecycle). Scoped to the new writes; covers
@@ -2629,6 +2638,7 @@ ReworkFrozenAfterFence ==
 FreezeActionProps ==
     /\ HandBackFrozenAfterFence
     /\ AttentionFrozenAfterFence
+    /\ ClosedPinImmutable
 
 LifecycleActionProps ==
     /\ FreezeActionProps

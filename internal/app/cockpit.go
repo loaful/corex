@@ -530,6 +530,19 @@ func (e Env) archivedClosedEpics(scope cockpitScope, seenLive, seenClosed map[st
 		if err != nil {
 			return nil, err
 		}
+		if c.Lifecycle == nil || c.Lifecycle.State != store.EpicClosed {
+			c.Lifecycle = showLifecycle(lc)
+			c.Obligation = ""
+			if lc.Name != "" {
+				c.Name = lc.Name
+			}
+			if lc.Dir != "" {
+				c.Dir = lc.Dir
+			}
+			if c.Server == "" {
+				c.Server = lc.Server
+			}
+		}
 		c.Project, c.PreferredPersonal = e.linkHearer(matched)
 		out = append(out, archivedClosedEpic{epic: c, closedAt: closedAt})
 	}

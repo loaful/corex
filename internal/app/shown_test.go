@@ -20,7 +20,7 @@ func TestARecordIsPrintedWholeUnderTodaysNames(t *testing.T) {
 	key := core.SessionKey{Server: "s", SessionID: "session:p"}
 	link := core.Link{Hub: hub, Personal: key, Project: "site", PreferredPersonal: "claude-01", Seat: core.PaneSeat("claude-01"), Epic: key, CreatedBy: "claude-01", CreatedAt: at, OwnedAt: at, OwnerRev: 2, Unknown: unknown}
 	lc := store.EpicLifecycle{SessionID: "session:a", Server: "s", Hub: hub, Name: "login", Dir: "/src", Project: "site", PersonalHandle: "claude-01", PersonalSessionID: "session:p", Seat: core.PaneSeat("claude-01"),
-		For: 4, OwnedAt: at, OwnerRev: 2, Taken: map[string]time.Time{"site": at}, Crew: "design", Ref: "ext:ref-1", OpenOpID: "o", CloseOpID: "c", State: store.EpicClosed, OpenedAt: at, ClosedAt: &at, UpdatedAt: at,
+		For: 4, OwnedAt: at, OwnerRev: 2, Taken: map[string]time.Time{"site": at}, Crew: "design", Ref: "ext:ref-1", OpenOpID: "o", CloseOpID: "c", ClosedHandBackSeq: 1, ClosedHandBackDigest: "sha256:abcd", State: store.EpicClosed, OpenedAt: at, ClosedAt: &at, UpdatedAt: at,
 		HandBacks: []store.HandBackRef{{Seq: 1, At: at, Unknown: unknown}}, ReworkSeq: 1, ReworkPending: 1, ReworkPendingToken: "tok", ClosedLinks: []core.Link{link}, Unknown: unknown}
 	entry := store.HubInboxEntry{Schema: 1, Seq: 4, At: at, Epic: "session:a", Project: "site", To: "claude-01", ToSeat: core.PaneSeat("claude-01"), FromSeat: core.PaneSeat("claude-02"), FromProject: "docs", Asked: "a", Informs: true, OnTheWay: true, Reply: "progress", HubKey: hub, Kind: "message",
 		MsgID: "m", Thread: "t", Subject: "s", HandBackSeq: 1, Digest: "d", Body: "b", Choices: []string{"x"}, InReplyTo: 3, AmendID: "am-1", AmendState: "proposed", GrantRevision: 2, GrantSHA256: "g",

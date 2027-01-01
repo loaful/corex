@@ -129,14 +129,20 @@ type EpicLifecycle struct {
 	Crew  string               `json:"crew,omitempty"`
 	// Ref is an optional opaque external reference supplied on `epic open --ref`.
 	// corex stores and echoes it without ever parsing or interpreting its value.
-	Ref       string        `json:"ref,omitempty"`
-	OpenOpID  string        `json:"open_op_id,omitempty"`
-	CloseOpID string        `json:"close_op_id,omitempty"`
-	State     string        `json:"state"`
-	OpenedAt  time.Time     `json:"opened_at,omitzero"`
-	ClosedAt  *time.Time    `json:"closed_at,omitempty"`
-	UpdatedAt time.Time     `json:"updated_at"`
-	HandBacks []HandBackRef `json:"hand_backs,omitempty"`
+	Ref       string `json:"ref,omitempty"`
+	OpenOpID  string `json:"open_op_id,omitempty"`
+	CloseOpID string `json:"close_op_id,omitempty"`
+	// ClosedHandBackSeq and ClosedHandBackDigest record the verified hand-back
+	// pin (`corex epic close --hand-back <seq>`) that closed the Epic. Both are
+	// zero/omitted for unpinned closes, forced closes without --hand-back, and
+	// older lifecycle.json files written before close pins were persisted.
+	ClosedHandBackSeq    int           `json:"closed_hand_back_seq,omitempty"`
+	ClosedHandBackDigest string        `json:"closed_hand_back_digest,omitempty"`
+	State                string        `json:"state"`
+	OpenedAt             time.Time     `json:"opened_at,omitzero"`
+	ClosedAt             *time.Time    `json:"closed_at,omitempty"`
+	UpdatedAt            time.Time     `json:"updated_at"`
+	HandBacks            []HandBackRef `json:"hand_backs,omitempty"`
 	// ReworkSeq is the highest HandBackRef.Seq superseded by settled
 	// (delivered or uncertain-delivery) post-hand-back operator rework.
 	// ReworkPending is non-zero only while an operator relay is in flight (or
@@ -346,6 +352,12 @@ func (s Store) EpicLifecycle(id string) (EpicLifecycle, bool, error) {
 func (s Store) PutEpicLifecycle(l EpicLifecycle) error {
 	if l.SessionID == "" || epicRank[l.State] == 0 {
 		return fmt.Errorf("an Epic lifecycle needs its session and a known state (%q)", l.State)
+	}
+	if (l.ClosedHandBackSeq != 0) != (l.ClosedHandBackDigest != "") || l.ClosedHandBackSeq < 0 {
+		return fmt.Errorf("an Epic close hand-back pin needs both a positive seq and a digest (got seq %d, digest %q)", l.ClosedHandBackSeq, l.ClosedHandBackDigest)
+	}
+	if l.ClosedHandBackSeq > 0 && l.State != EpicClosed {
+		return fmt.Errorf("a non-closed Epic lifecycle (%q) cannot carry a closed hand-back pin", l.State)
 	}
 	return writeJSON(s.P.lifecyclePath(l.SessionID), l)
 }
