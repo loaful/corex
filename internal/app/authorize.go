@@ -34,6 +34,11 @@ const (
 	CapProject Cap = "project"
 	// CapHub works the Hub itself: its inbox, its session, its consults.
 	CapHub Cap = "hub"
+	// CapIntervention disposes of an occurrence of the human queue: claiming
+	// it for the caller's seat and escalating it. A seat of the Hub's alone
+	// (and the user's): an agent no seat of a Hub speaks for holds no
+	// occurrence.
+	CapIntervention Cap = "intervention"
 	// CapObserve reads what corex recorded: its logs and its streams.
 	CapObserve Cap = "observe"
 	// CapEndpointBind opens or closes a seat binding of a Hub's endpoint.
@@ -47,7 +52,7 @@ const (
 // command may name. CapDeliveryClaim is in the set and no command names it
 // yet: `epic delivery-claim` is the command that will.
 func Caps() []Cap {
-	return []Cap{CapEpicOpen, CapEpicClose, CapEpicRead, CapEpicAmend, CapEpicTake, CapHub, CapProject, CapObserve, CapEndpointBind, CapTierUser}
+	return []Cap{CapEpicOpen, CapEpicClose, CapEpicRead, CapEpicAmend, CapEpicTake, CapHub, CapIntervention, CapProject, CapObserve, CapEndpointBind, CapTierUser}
 }
 
 // Target is what a capability is exercised on: the Hub whose records the

@@ -299,9 +299,15 @@ func TestCmdCorexDoesNotRegisterFixtureOrPublishCommand(t *testing.T) {
 	if err := json.Unmarshal(schemaOut, &env); err != nil || !env.OK || len(env.Data.Commands) == 0 {
 		t.Fatalf("parse corex schema: err=%v ok=%v count=%d raw=%s", err, env.OK, len(env.Data.Commands), string(schemaOut))
 	}
+	// The delivery lane's fixture is not corex's: no fixturecli or publish
+	// verb is registered. The control plane's own delivery names — the human
+	// queue's delivery slot (hub delivery) and the publication claim (epic
+	// delivery-claim) — are corex's, and no other delivery verb is.
+	controlPlane := map[string]bool{"hub delivery": true, "epic delivery-claim": true}
 	for _, c := range env.Data.Commands {
 		lower := strings.ToLower(c.Name)
-		if strings.Contains(lower, "fixturecli") || strings.Contains(lower, "publish") || strings.Contains(lower, "delivery") {
+		if strings.Contains(lower, "fixturecli") || strings.Contains(lower, "publish") ||
+			strings.Contains(lower, "delivery") && !controlPlane[lower] {
 			t.Fatalf("cmd/corex must not register fixture/publish/delivery verb, found %q", c.Name)
 		}
 	}

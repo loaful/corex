@@ -428,3 +428,37 @@ func TestNoStopUpsertAfterTheEpicIsRemoved(t *testing.T) {
 		t.Fatalf("the record after the sweep: %+v", st)
 	}
 }
+
+// A stop set and cleared again before either was projected leaves the record
+// behind the latch: the projection commits the durable epoch of the clear
+// even though the shape the record holds — not stopped — is the one the latch
+// has, so no recovery leaves stop_epoch behind a stop-and-clear it never saw.
+func TestAStopClearedBeforeItWasProjectedLeavesItsEpochProjected(t *testing.T) {
+	e, _, key, _ := askWorld(t)
+	ctx := context.Background()
+	if _, err := e.AskUser(ctx, leadShell, AskRequest{Question: "Which database?"}); err != nil {
+		t.Fatal(err)
+	}
+	before, ok, err := e.Store.EpicStateOf(key.SessionID)
+	if err != nil || !ok {
+		t.Fatalf("the state before the stop: %v %v", ok, err)
+	}
+	now := e.Now().UTC()
+	if err := e.Store.PutEpicStop(store.EpicStop{SessionID: key.SessionID, By: "claude-01", At: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.EndEpicStop(ctx, key.SessionID, store.StopClearer{Agent: "claude-01"}, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	end, has, err := e.Store.EpicStopEnd(key.SessionID)
+	if err != nil || !has || end.Epoch == 0 {
+		t.Fatalf("the durable clear: %+v %v", end, err)
+	}
+	if err := e.projectStop(ctx, key.SessionID, now.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	after, ok, err := e.Store.EpicStateOf(key.SessionID)
+	if err != nil || !ok || after.Stopped != nil || after.StopEpoch != end.Epoch || after.StateSeq <= before.StateSeq {
+		t.Fatalf("the projection after the stop and its clear: %+v (durable epoch %d) %v %v", after, end.Epoch, ok, err)
+	}
+}

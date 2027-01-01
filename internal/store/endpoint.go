@@ -84,8 +84,20 @@ type Endpoint struct {
 	// assistant they talk to), which the delivery slot may offer a notice.
 	HumanSurface bool `json:"human_surface,omitempty"`
 	// Notify is what the endpoint wants told: all, owned, or none.
-	Notify  string         `json:"notify,omitempty"`
-	Unknown jsontext.Value `json:",embed"`
+	Notify string `json:"notify,omitempty"`
+	// Priority is the user's preference among the endpoints a delivery slot
+	// may pick: the higher, the sooner chosen. The notify scope ranks first.
+	Priority int `json:"priority,omitempty"`
+	// Reachable, HoldReason, and LastHumanAt are what the endpoint reports
+	// of itself (`corex endpoint report`): Reachable nil is unknown, which
+	// does not block a slot; false is not reachable now, and HoldReason says
+	// why (a locked screen, a wait on the owner). LastHumanAt is when the
+	// human last spoke at it. corex runs no platform probe of its own: the
+	// endpoint's adapter reports what it knows.
+	Reachable   *bool          `json:"reachable,omitempty"`
+	HoldReason  string         `json:"hold_reason,omitempty"`
+	LastHumanAt *time.Time     `json:"last_human_at,omitempty"`
+	Unknown     jsontext.Value `json:",embed"`
 }
 
 // Current is the binding in force: the last one, while nothing ended it.

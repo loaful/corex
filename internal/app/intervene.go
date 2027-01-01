@@ -114,10 +114,16 @@ type InterventionRequest struct {
 	Source      *store.InterventionSource
 	AmendID     string
 	HandBackSeq int
-	Subject     string
-	Summary     string
-	Choices     []string
-	At          time.Time
+	// HandBackDigest and HandBackRevision are the tuple the named hand-back
+	// was published under, carried with it from its ref: the digest of the
+	// report and the grant revision it declared. A hand-back whose ref
+	// carries no digest is evidence unknown: digest "" and revision 0.
+	HandBackDigest   string
+	HandBackRevision int
+	Subject          string
+	Summary          string
+	Choices          []string
+	At               time.Time
 	// ResolvedReason, with ResolvedAt, records the occurrence already
 	// resolved when it is first written: an occurrence recovered from an
 	// older inbox row whose terminal state the inbox itself proves (a
@@ -200,6 +206,31 @@ func (e Env) openInterventionUnless(ctx context.Context, r InterventionRequest, 
 	if r.Source != nil {
 		sources = []store.InterventionSource{*r.Source}
 	}
+	// The endpoints that could be told of the occurrence, read before the
+	// commit: a human_only occurrence enters the human queue with its slot
+	// chosen in the same commit that opens it.
+	eps, err := e.humanEndpoints(targets)
+	if err != nil {
+		return id, false, err
+	}
+	// The owner an owner_then_human occurrence is offered to, read before the
+	// commit: the claim is pinned to its live owner's seat (and, for a
+	// channel seat, the generation of the binding it holds then) in the
+	// commit that opens the occurrence.
+	var claim *store.InterventionClaim
+	var owner claimPin
+	if aud.Tier == store.TierOwnerThenHuman {
+		dir := r.Hub
+		if dir == "" && r.Source != nil {
+			dir = r.Source.Hub
+		}
+		if dir == "" && len(targets) > 0 {
+			dir = targets[0]
+		}
+		if claim, owner, err = e.ownerClaimFor(r.Session, dir, at, aud); err != nil {
+			return id, false, err
+		}
+	}
 	st, err := e.Store.CommitEpicState(ctx, r.Session, at, func(st *store.EpicState) error {
 		id, added = InterventionID(r.Kind, r.Occurrence), false
 		// A source the Epic has recorded on an intervention already — an
@@ -260,8 +291,46 @@ func (e Env) openInterventionUnless(ctx context.Context, r InterventionRequest, 
 			By: r.By, Incarnation: r.Incarnation, Pane: r.Pane, Hub: r.Hub, Sources: sources, AmendID: r.AmendID, HandBackSeq: r.HandBackSeq,
 			Subject: r.Subject, Summary: r.Summary, Choices: slices.Clip(r.Choices), OpenedAt: at,
 		}
+		// The publication tuple the occurrence is about, recorded once as it
+		// opened: for a hand-back, the tuple its ref was published under —
+		// the report's digest and the grant revision it declared — carried
+		// together so a handoff later names the evidence as it was rather
+		// than as the grant head stands then. A ref that carries no digest
+		// names evidence unknown (no digest, no revision): the grant head is
+		// never taken for the revision a hand-back was verified against.
+		it.GrantRevision = st.GrantRevision
+		if r.HandBackSeq != 0 {
+			it.HandBackDigest, it.GrantRevision = "", 0
+			if r.HandBackDigest != "" {
+				it.HandBackDigest, it.GrantRevision = r.HandBackDigest, max(r.HandBackRevision, 1)
+			}
+		}
 		if r.ResolvedReason == "" {
 			it.Answer = r.Answer
+			switch aud.Tier {
+			case store.TierOwnerThenHuman:
+				// Offered to the occurrence's owner in the commit that opens
+				// it, pinned to the owner's seat and binding: the owner need
+				// not call `hub claim` to have the one claim; it takes it up,
+				// and no other seat can. An occurrence no live owner can be
+				// offered to enters the human queue in the same commit: an
+				// open occurrence with no offer standing would name no one
+				// who may take it up.
+				if claim == nil {
+					it.Audience.EscalatedToHuman = true
+					it.Handoff = factualHandoff(it, reasonNoLiveOwner)
+					it.Delivery = slotFor(it, eps, at)
+					break
+				}
+				it.Claim = claim
+				if owner.Seat != "" {
+					it.Audience.OwnerTarget, it.Audience.OwnerHub = string(owner.Seat), owner.Hub
+				}
+			case store.TierHumanOnly:
+				it.Audience.EscalatedToHuman = true
+				it.Handoff = factualHandoff(it, reasonHumanOnly)
+				it.Delivery = slotFor(it, eps, at)
+			}
 		}
 		if r.ResolvedReason != "" {
 			// An occurrence recorded as it ended: the terminal state is
@@ -352,6 +421,11 @@ func (e Env) noteInterventionRoute(ctx context.Context, x store.HubInboxEntry, o
 		fmt.Fprintf(Diagnostics, "the Hubs of %s for the route of inbox entry %d: %v\n", x.Epic, x.Seq, err)
 		return
 	}
+	eps, err := e.humanEndpoints(targets)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "the endpoints of %s for the route of inbox entry %d: %v\n", x.Epic, x.Seq, err)
+		return
+	}
 	var updated, escalated []string
 	st, err := e.Store.CommitEpicState(ctx, x.Epic, at, func(st *store.EpicState) error {
 		updated, escalated = updated[:0], escalated[:0]
@@ -367,20 +441,65 @@ func (e Env) noteInterventionRoute(ctx context.Context, x store.HubInboxEntry, o
 				continue
 			}
 			owner, reason := it.Audience.OwnerTarget, it.Audience.RouteReason
+			// The owner the route reached: a seat the route named, or the
+			// pane seat of the handle it named. A channel seat is pinned to
+			// the endpoint of this row's Hub — an endpoint id is of one Hub —
+			// at the generation of the binding it holds now; a pane seat to
+			// the incarnation of the agent that runs its handle now. The
+			// route's owner is recorded with its Hub: the delivery slot ranks
+			// an endpoint told what it owns by it, after the claim is cleared.
+			ownerPin := claimPin{Seat: core.Seat(owner)}
 			if o.ToSeat != "" {
-				// A channel seat has no handle: the target is the seat.
-				owner = string(o.ToSeat)
+				ownerPin.Seat = o.ToSeat
 			} else if o.To != "" {
-				owner = string(o.To)
+				ownerPin.Seat = core.PaneSeat(o.To)
+			}
+			if ownerPin.Seat != "" {
+				owner = string(ownerPin.Seat)
+				switch ownerPin.Seat.Kind() {
+				case "channel":
+					ep, ok, err := e.endpointOfHub(x.HubKey, ownerPin.Seat.ChannelID())
+					if err != nil {
+						return err
+					}
+					if ok {
+						ownerPin.Gen, ownerPin.Hub = ep.Generation, EndpointHubDir(ep)
+					} else {
+						ownerPin.Seat = ""
+					}
+				case "pane":
+					if a, ok, err := e.agentOf(ownerPin.Seat.PaneHandle()); err != nil {
+						return err
+					} else if ok && a.lease != nil {
+						ownerPin.Inc = incarnationKey(a.lease.Incarnation)
+					}
+				}
 			}
 			reason = o.Route
-			if reason != it.Audience.RouteReason || owner != it.Audience.OwnerTarget {
-				it.Audience.OwnerTarget, it.Audience.RouteReason = owner, reason
+			if reason != it.Audience.RouteReason || owner != it.Audience.OwnerTarget || ownerPin.Hub != it.Audience.OwnerHub {
+				it.Audience.OwnerTarget, it.Audience.OwnerHub, it.Audience.RouteReason = owner, ownerPin.Hub, reason
 				updated = append(updated, it.ID)
 			}
-			if it.Audience.EscalateAt != nil && !it.Audience.EscalatedToHuman && routeProvesNoOwner(o.Route) {
-				it.Audience.EscalatedToHuman = true
-				escalated = append(escalated, it.ID)
+			if it.Claim != nil && it.Claim.State == store.ClaimOffered && ownerPin.Seat != "" {
+				// The owner the route reached is who the offer is pinned to,
+				// while the offer stands.
+				if ownerPin.Seat != core.Seat(it.Claim.Seat) || ownerPin.Gen != it.Claim.Generation || !sameHubDir(ownerPin.Hub, it.Claim.Hub) ||
+					ownerPin.Inc != "" && ownerPin.Inc != it.Claim.Incarnation {
+					it.Claim.Seat, it.Claim.Generation, it.Claim.Hub, it.Claim.Incarnation = string(ownerPin.Seat), ownerPin.Gen, ownerPin.Hub, ownerPin.Inc
+					if !slices.Contains(updated, it.ID) {
+						updated = append(updated, it.ID)
+					}
+				}
+			}
+			if it.Audience.EscalateAt != nil && !it.Audience.EscalatedToHuman && (routeProvesNoOwner(o.Route) || o.Route == routeRingFailed) {
+				reason := reasonNoLiveOwner
+				if o.Route == routeRingFailed {
+					reason = reasonRingFailed
+				}
+				h := factualHandoff(*it, reason)
+				if escalateLocked(it, at, h, func(cur store.Intervention) *store.InterventionDelivery { return slotFor(cur, eps, at) }) {
+					escalated = append(escalated, it.ID)
+				}
 			}
 		}
 		switch {
@@ -409,11 +528,19 @@ func (e Env) noteInterventionRoute(ctx context.Context, x store.HubInboxEntry, o
 //     from the Epic's links now: a change committed for this Hub stays to be
 //     published after the Epic is unlinked from it, and a membership read
 //     that fails holds none of it back.
-//  2. Escalate — in one commit and one published change per Epic — each open
-//     owner_then_human intervention of the Epics this Hub holds now whose
-//     ceiling (EscalateAt) has passed without an escalation. The deadline is
-//     the Epic's; which Hub escalates it is the one that holds the Epic now,
-//     so a membership read that fails is reported and escalates nothing.
+//  2. Escalate and reconcile — in one commit and one published change per
+//     Epic — each open owner_then_human intervention of the Epics this Hub
+//     holds now whose ceiling (EscalateAt) has passed without an escalation,
+//     whose owner's turn that took it up has ended (as the turn ledger of its
+//     handle stands now: the end a turn's own callback could not commit is
+//     made good here), or whose pinned owner's seat has departed, and each open intervention
+//     already in the human queue whose delivery slot is missing or whose
+//     chosen endpoint can no longer be told (closed, another generation,
+//     unreachable, held) or whose slot lease ran out: the slot is chosen
+//     again (or dropped when no endpoint can be told). A begun, accepted, or
+//     uncertain attempt is pinned. The deadline is the Epic's; which Hub
+//     escalates it is the one that holds the Epic now, so a membership read
+//     that fails is reported and escalates nothing.
 //
 // A doorbell that was delivered is settled and no longer swept, so the Hub's
 // periodic sweep is what keeps a ceiling that no re-ring moves; an
@@ -436,13 +563,25 @@ func (e Env) escalateDueInterventions(ctx context.Context, hub core.HubKey, at t
 				errs = append(errs, fmt.Errorf("publish the pending changes of %s: %w", st.SessionID, err))
 			}
 		}
-		due := false
+		work := false
 		for _, x := range st.Interventions {
-			if x.Status == store.InterventionOpen && !x.Audience.EscalatedToHuman && x.Audience.EscalateAt != nil && !at.Before(*x.Audience.EscalateAt) {
-				due = true
+			if x.Status != store.InterventionOpen {
+				continue
+			}
+			if x.Audience.EscalatedToHuman {
+				if x.Delivery == nil || x.Delivery.State == store.SlotChosen {
+					work = true
+				}
+				continue
+			}
+			if x.Audience.Tier != store.TierOwnerThenHuman {
+				continue
+			}
+			if x.Audience.EscalateAt != nil && !at.Before(*x.Audience.EscalateAt) || ownerSeatOf(x) != "" || x.OwnerTurn != nil {
+				work = true
 			}
 		}
-		if !due {
+		if !work {
 			continue
 		}
 		dirs, err := e.hubTargets(st.SessionID)
@@ -453,19 +592,61 @@ func (e Env) escalateDueInterventions(ctx context.Context, hub core.HubKey, at t
 		if !slices.Contains(dirs, hub.Dir()) {
 			continue
 		}
-		var escalated []string
+		eps, err := e.humanEndpoints(dirs)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the endpoints of %s: %w", st.SessionID, err))
+			continue
+		}
+		var escalated, moved []string
 		after, err := e.Store.CommitEpicState(ctx, st.SessionID, at, func(st *store.EpicState) error {
-			escalated = escalated[:0]
+			escalated, moved = escalated[:0], moved[:0]
 			for i := range st.Interventions {
 				it := &st.Interventions[i]
-				if it.Status != store.InterventionOpen || it.Audience.EscalatedToHuman || it.Audience.EscalateAt == nil || at.Before(*it.Audience.EscalateAt) {
+				if it.Status != store.InterventionOpen {
 					continue
 				}
-				it.Audience.EscalatedToHuman = true
-				escalated = append(escalated, it.ID)
+				if !it.Audience.EscalatedToHuman {
+					if it.Audience.Tier != store.TierOwnerThenHuman {
+						continue
+					}
+					reason := ""
+					if it.Audience.EscalateAt != nil && !at.Before(*it.Audience.EscalateAt) {
+						reason = reasonCeiling
+					} else if ended, err := e.ownerTurnEnded(*it); err != nil {
+						return err
+					} else if ended {
+						reason = reasonTurnEnded
+					} else if pin, ok := ownerPinOf(*it); ok {
+						// The owner's departure is its binding's: the Hub and
+						// generation of a channel seat's claim, the
+						// incarnation of a pane seat's, never a bare seat id
+						// looked up in whichever Hub is being swept.
+						live, err := e.bindingStands(pin)
+						if err != nil {
+							return err
+						}
+						if !live {
+							reason = reasonOwnerGone
+						}
+					}
+					if reason == "" {
+						continue
+					}
+					h := factualHandoff(*it, reason)
+					if escalateLocked(it, at, h, func(cur store.Intervention) *store.InterventionDelivery { return slotFor(cur, eps, at) }) {
+						escalated = append(escalated, it.ID)
+					}
+					continue
+				}
+				if reconcileDelivery(it, at, eps) {
+					moved = append(moved, it.ID)
+				}
 			}
-			if len(escalated) > 0 {
-				st.Note(at, dirs, store.Change{Kind: store.JournalUpsert, Event: "intervention_escalated", Escalated: escalated})
+			switch {
+			case len(escalated) > 0:
+				st.Note(at, dirs, store.Change{Kind: store.JournalUpsert, Event: "intervention_escalated", Escalated: escalated, Updated: moved})
+			case len(moved) > 0:
+				st.Note(at, dirs, store.Change{Kind: store.JournalUpsert, Event: "intervention_delivery", Updated: moved})
 			}
 			return nil
 		})
@@ -1285,6 +1466,11 @@ func (e Env) noteHandBackIntervention(ctx context.Context, session string, ref s
 	})
 	req := InterventionRequest{Session: session, Kind: store.InterventionHandBack,
 		Occurrence: strconv.Itoa(ref.Seq), HandBackSeq: ref.Seq, By: ref.By, At: ref.At}
+	if ref.Digest != "" {
+		// The tuple travels with the ref: the report this hand-back is of,
+		// and the grant revision it declared it was verified against.
+		req.HandBackDigest, req.HandBackRevision = ref.Digest, ref.DeclaredRevision()
+	}
 	if row != nil {
 		if src, ok := rowSource(*row); ok {
 			req.Source = &src

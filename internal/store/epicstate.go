@@ -102,14 +102,135 @@ const (
 	TierOwnerThenHuman = "owner_then_human"
 )
 
+// A claim's states: offered to the Epic's owner when the occurrence opened (or
+// after an escalation handed it back to the owner), and active once the owner
+// took it up.
+const (
+	ClaimOffered = "offered"
+	ClaimActive  = "active"
+)
+
+// A delivery slot's states: chosen when an occurrence entered the human queue,
+// begun once its endpoint took it to send, accepted when the endpoint recorded
+// that it went out, and uncertain when an attempt was made and its outcome is
+// not known. Only one slot is active for an occurrence.
+const (
+	SlotChosen    = "chosen"
+	SlotBegun     = "begun"
+	SlotAccepted  = "accepted"
+	SlotUncertain = "uncertain"
+)
+
+// InterventionClaim is the one claim on an occurrence: who may dispose of it,
+// under which work epoch, and when the claim ends. A claim is offered to the
+// Epic's owner when an owner_then_human occurrence opens; the owner's explicit
+// claim makes it active. An escalation clears the claim and advances the
+// occurrence's work epoch, so a worker holding the epoch before it cannot
+// dispose of the occurrence afterwards.
+type InterventionClaim struct {
+	// Seat is the seat the claim is offered to or held by: pane:<handle> for
+	// an agent adopted in a pane, channel:<id> for a registered endpoint.
+	Seat string `json:"seat,omitempty"`
+	// Generation is the endpoint binding's generation the claim was made
+	// under, and Hub the Hub directory that binding is of, for a channel
+	// seat: an endpoint id is of one Hub, and two Hubs may each have an
+	// endpoint of one id.
+	Generation int    `json:"generation,omitempty"`
+	Hub        string `json:"hub,omitempty"`
+	// Incarnation is the pane agent the claim was made to, for a pane seat:
+	// the process that ran its handle then. An agent of another incarnation
+	// is not the one the claim names.
+	Incarnation  string     `json:"incarnation,omitempty"`
+	WorkEpoch    int64      `json:"work_epoch,omitempty"`
+	State        string     `json:"state"`
+	ClaimedAt    *time.Time `json:"claimed_at,omitempty"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+	HardDeadline *time.Time `json:"hard_deadline,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
+}
+
+// InterventionHandoff is what the owner leaves the human queue when an
+// occurrence escalates: its summary, the choices it offers, what blocks it,
+// the checks it ran, and the hand-back it rests on.
+type InterventionHandoff struct {
+	By string `json:"by,omitempty"`
+	// Reason is why the occurrence entered the human queue: what the owner
+	// decided (owner_escalated), the ceiling (ceiling), no live owner
+	// (no_live_owner), a ring that failed (ring_failed), the owner's seat
+	// departing (owner_departed), or the owner's turn ending with the
+	// occurrence still open (turn_ended).
+	Reason   string   `json:"reason,omitempty"`
+	Summary  string   `json:"summary,omitempty"`
+	Choices  []string `json:"choices,omitempty"`
+	Blocked  []string `json:"blocked_items,omitempty"`
+	Checks   []string `json:"checks,omitempty"`
+	ChecksOK bool     `json:"checks_ok,omitempty"`
+	// GrantRevision, HandBackSeq, and HandBackDigest are the publication
+	// tuple the handoff rests on, as the occurrence recorded it when it
+	// opened: 0 and "" for evidence unknown.
+	GrantRevision  int    `json:"grant_revision,omitempty"`
+	HandBackSeq    int    `json:"hand_back_seq,omitempty"`
+	HandBackDigest string `json:"hand_back_digest,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
+}
+
+// InterventionTurn is the turn of the owner that took the occurrence up: the
+// handle whose turn ledger it is, the seq of that turn, and the incarnation
+// the owner ran as. The end of that very turn (the same handle, seq, and
+// incarnation) with the occurrence still open escalates it; the end of any
+// other turn does not.
+type InterventionTurn struct {
+	Handle      core.Handle `json:"handle,omitempty"`
+	Seq         uint64      `json:"seq,omitempty"`
+	Incarnation string      `json:"incarnation,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
+}
+
+// InterventionDelivery is the single slot an occurrence in the human queue is
+// pushed from: the endpoint chosen, the generation it was chosen under, the
+// attempt, and what came of it. Choosing the slot is not sending it: the
+// endpoint's own begin CAS comes before anything leaves, and an attempt whose
+// outcome is unknown is reconciled as the same attempt, never re-sent to a
+// second endpoint.
+type InterventionDelivery struct {
+	// Hub is the Hub directory the chosen endpoint belongs to: an endpoint
+	// id is of one Hub, and two Hubs may each have an endpoint of one id.
+	Hub string `json:"hub,omitempty"`
+	// Endpoint is the endpoint id of the slot, of the occurrence's Hub.
+	Endpoint   string `json:"endpoint,omitempty"`
+	Generation int    `json:"generation,omitempty"`
+	Attempt    int    `json:"attempt,omitempty"`
+	// Selection is the token of this choice of the slot: chosen again (its
+	// lease ran out, its endpoint could not be told, its facts changed), the
+	// slot is another choice, and the begin of the choice before it is
+	// refused (delivery_slot_moved).
+	Selection string     `json:"selection,omitempty"`
+	State     string     `json:"state"`
+	ChosenAt  time.Time  `json:"chosen_at,omitzero"`
+	BegunAt   *time.Time `json:"begun_at,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// Ref is the endpoint's own reference for what it sent.
+	Ref string `json:"ref,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
+}
+
 // InterventionAudience is who an open intervention asks: the tier, the owner
-// it is routed to first (OwnerTarget), the recorded reason of that route
+// it is routed to first (OwnerTarget, with OwnerHub, the Hub directory of a
+// channel owner's endpoint: an endpoint id is of one Hub, and the same id in
+// another Hub is another seat), the recorded reason of that route
 // (RouteReason, what an escalation is decided from — never a fresh guess),
 // when it escalates if it is still open (EscalateAt), and whether it has
-// escalated to the human queue (EscalatedToHuman).
+// escalated to the human queue (EscalatedToHuman). The owner it names stands
+// after an escalation clears the claim: the delivery slot ranks an endpoint
+// told what it owns by it.
 type InterventionAudience struct {
 	Tier             string     `json:"tier"`
 	OwnerTarget      string     `json:"owner_target,omitempty"`
+	OwnerHub         string     `json:"owner_hub,omitempty"`
 	RouteReason      string     `json:"route_reason,omitempty"`
 	EscalateAt       *time.Time `json:"escalate_at,omitempty"`
 	EscalatedToHuman bool       `json:"escalated_to_human,omitempty"`
@@ -173,9 +294,18 @@ type Intervention struct {
 	Sources     []InterventionSource `json:"sources,omitempty"`
 	AmendID     string               `json:"amend_id,omitempty"`
 	HandBackSeq int                  `json:"hand_back_seq,omitempty"`
-	Subject     string               `json:"subject,omitempty"`
-	Summary     string               `json:"summary,omitempty"`
-	Choices     []string             `json:"choices,omitempty"`
+	// HandBackDigest and GrantRevision are the publication tuple the
+	// occurrence is about, recorded as it opened: for an occurrence about a
+	// hand-back, the digest of the report and the grant revision it declared
+	// (1 for an undeclared one); for any other, the grant head it opened
+	// against and no digest. A tuple the record carried no digest for is
+	// unknown evidence: digest "" and revision 0, never a revision guessed
+	// from the grant head then. A factual handoff names this tuple.
+	HandBackDigest string   `json:"hand_back_digest,omitempty"`
+	GrantRevision  int      `json:"grant_revision,omitempty"`
+	Subject        string   `json:"subject,omitempty"`
+	Summary        string   `json:"summary,omitempty"`
+	Choices        []string `json:"choices,omitempty"`
 	// Answer is the answer admitted for an occurrence a reply answers (a
 	// lead's question, a lead's flag): the one reply allowed to answer it.
 	// Once one reply holds it, no other answers it, whoever asks. nil for an
@@ -186,10 +316,28 @@ type Intervention struct {
 	// answer taken under that fence is retired, and the refusal is kept for
 	// good, whatever stop stands later. The occurrence waits for another
 	// operation's answer.
-	Refused        []InterventionRefusal `json:"refused,omitempty"`
-	OpenedAt       time.Time             `json:"opened_at"`
-	ResolvedAt     *time.Time            `json:"resolved_at,omitempty"`
-	ResolvedReason string                `json:"resolved_reason,omitempty"`
+	Refused []InterventionRefusal `json:"refused,omitempty"`
+	// WorkEpoch counts the escalation edges of the occurrence: a worker that
+	// holds the epoch from before an escalation cannot dispose of it after
+	// it (stale_work_epoch).
+	WorkEpoch int64 `json:"work_epoch,omitempty"`
+	// Claim is the one claim on the occurrence: offered to its owner when an
+	// owner_then_human occurrence opens, active once the owner took it up,
+	// and cleared by an escalation.
+	Claim *InterventionClaim `json:"claim,omitempty"`
+	// Handoff is what the owner left the human queue when it escalated.
+	Handoff *InterventionHandoff `json:"handoff,omitempty"`
+	// Delivery is the single active delivery slot of the human queue for
+	// this occurrence.
+	Delivery *InterventionDelivery `json:"delivery,omitempty"`
+	// OwnerTurn is the turn of the owner the occurrence was rung to: the
+	// owner's turn ledger when the ring reached the owner. A turn that was
+	// already running then is not the occurrence's: one that began after it
+	// is, and its end with the occurrence still open escalates it.
+	OwnerTurn      *InterventionTurn `json:"owner_turn,omitempty"`
+	OpenedAt       time.Time         `json:"opened_at"`
+	ResolvedAt     *time.Time        `json:"resolved_at,omitempty"`
+	ResolvedReason string            `json:"resolved_reason,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
 }
@@ -243,6 +391,11 @@ type AnswerFence struct {
 	// Against is the stop accepted when Stopped is true; nil for a fence
 	// expecting the Epic not stopped.
 	Against *EpicStop `json:"against,omitempty"`
+	// Epoch is the stop transition the fence expecting the Epic not stopped
+	// was taken at: the clear of the last stop (EpicState.StopEpoch). A stop
+	// set and cleared again since is another transition, and the fence
+	// stands for neither. 0 for a fence recorded before the epoch was kept.
+	Epoch int64 `json:"epoch,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
 }
@@ -335,6 +488,10 @@ type EpicState struct {
 	// the projection's `stopped`, and the record is where it is read from
 	// (store.EpicStop keeps the latch the writers read).
 	Stopped *EpicStop `json:"stopped,omitempty"`
+	// StopEpoch counts the Epic's stop transitions: each stop set and each
+	// lift advances it, so a lift that read an older epoch cannot clear a
+	// stop set after it (the ABA a blind lift would take).
+	StopEpoch int64 `json:"stop_epoch,omitempty"`
 
 	// OriginContract and OriginContractSHA256 are the contract path and its
 	// digest as revision 1 of the grant recorded them: the Epic's identity

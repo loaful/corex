@@ -187,9 +187,31 @@ func (e Env) projectStop(ctx context.Context, session string, at time.Time) erro
 		if err != nil {
 			return err
 		}
+		// The durable epoch: the stop standing, or the clear that ended it.
+		// A stop set and cleared again is another epoch, and a fence
+		// expecting the Epic not stopped tells the two apart; the epoch is
+		// projected even when the latch's shape is one the record holds
+		// already (a stop and its clear both committed before either was
+		// projected), so no recovery leaves the record behind the latch.
+		var epoch int64
+		if stands {
+			epoch = stop.Epoch
+		} else {
+			end, has, err := e.Store.EpicStopEnd(session)
+			if err != nil {
+				return err
+			}
+			if has {
+				epoch = end.Epoch
+			}
+		}
 		change, applies := stopChange(stands, stop, x.Stopped)
-		if !applies {
+		if !applies && x.StopEpoch == epoch {
 			return nil
+		}
+		if !applies {
+			// The shape is what the record holds; the epoch caught up.
+			change = store.Change{Kind: store.JournalUpsert, Event: epicEventResumed}
 		}
 		if !stands {
 			x.Stopped = nil
@@ -197,6 +219,7 @@ func (e Env) projectStop(ctx context.Context, session string, at time.Time) erro
 			standing := stop
 			x.Stopped = &standing
 		}
+		x.StopEpoch = epoch
 		x.Note(at, targets, change)
 		return nil
 	})
@@ -210,7 +233,7 @@ func stopChange(stands bool, stop store.EpicStop, was *store.EpicStop) (store.Ch
 		return store.Change{Kind: store.JournalUpsert, Event: epicEventStopped}, true
 	case !stands && was != nil:
 		return store.Change{Kind: store.JournalUpsert, Event: epicEventResumed}, true
-	case stands && (was.By != stop.By || !was.At.Equal(stop.At)):
+	case stands && (was.By != stop.By || !was.At.Equal(stop.At) || was.Epoch != stop.Epoch):
 		return store.Change{Kind: store.JournalUpsert, Event: epicEventReplaced}, true
 	}
 	return store.Change{}, false

@@ -565,6 +565,7 @@ func (e Env) recordTurn(ctx context.Context, rec agent, phase core.TurnPhase, in
 	sid := hookSessionID(rec, in)
 	now := e.now()
 	var pending []store.PendingThrash
+	var ended uint64
 	next := func(prev store.TurnRecord, ok bool) (store.TurnRecord, bool) {
 		seq := uint64(0)
 		if ok {
@@ -574,6 +575,10 @@ func (e Env) recordTurn(ctx context.Context, rec agent, phase core.TurnPhase, in
 			if !ok || !prev.Incarnation.Same(inc) || prev.Phase != core.TurnWorking || forceNewTurn {
 				seq++
 			}
+		} else if ok && prev.Incarnation.Same(inc) && prev.Phase == core.TurnWorking {
+			// A turn that ended: the occurrences this very turn took up and
+			// left open escalate.
+			ended = seq
 		}
 		out := store.TurnRecord{
 			Seq:         seq,
@@ -595,6 +600,9 @@ func (e Env) recordTurn(ctx context.Context, rec agent, phase core.TurnPhase, in
 	if err := e.writeOccupied(ctx, rec, func() error { return e.Store.UpdateTurn(ctx, rec.Handle, next) }); err != nil {
 		fmt.Fprintf(Diagnostics, "write turn ledger of %s: %v\n", rec.Handle, err)
 		return nil
+	}
+	if ended > 0 {
+		e.turnEnded(ctx, rec.Handle, ended, incarnationKey(inc))
 	}
 	return pending
 }

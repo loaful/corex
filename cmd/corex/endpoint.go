@@ -30,7 +30,7 @@ func endpointRegister(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	defer cancel()
 	res, err := env.RegisterEndpoint(ctx, app.EndpointRequest{
 		ID: in.Arg("id"), Hub: in.Str("hub"), Label: in.Str("label"),
-		HumanSurface: in.Bool("human-surface"), Notify: in.Str("notify"), DryRun: in.DryRun(),
+		HumanSurface: in.Bool("human-surface"), Notify: in.Str("notify"), Priority: in.Int("priority"), DryRun: in.DryRun(),
 	})
 	if err != nil {
 		return cli.Result{}, err
@@ -88,6 +88,41 @@ func endpointClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	return cli.Result{Data: res, Human: endpointText("close", res)}, nil
+}
+
+// endpointReport records what an endpoint says of itself: whether it can be
+// reached now and why not, and when the human last spoke at it. Its own seat
+// reports it, or the user.
+func endpointReport(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	env, op, err := operator(c)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	if err := authorizeEndpoint(env, op, in.Str("hub")); err != nil {
+		return cli.Result{}, err
+	}
+	rep := app.EndpointReport{ID: in.Arg("id"), Hub: in.Str("hub"), DryRun: in.DryRun()}
+	if in.Has("reachable") {
+		rep.Reachable = in.Str("reachable")
+	}
+	if in.Has("hold-reason") {
+		v := in.Str("hold-reason")
+		rep.HoldReason = &v
+	}
+	if in.Has("last-human-at") {
+		at, err := time.Parse(time.RFC3339, in.Str("last-human-at"))
+		if err != nil {
+			return cli.Result{}, fmt.Errorf("%w: --last-human-at %s: want an RFC 3339 time", app.ErrUsage, in.Str("last-human-at"))
+		}
+		rep.LastHumanAt = &at
+	}
+	ctx, cancel := within(c, 30*time.Second)
+	defer cancel()
+	res, err := env.ReportEndpoint(ctx, op, rep)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: res, Human: endpointText("report", res)}, nil
 }
 
 // endpointRun binds this process to an endpoint and runs the command in its
