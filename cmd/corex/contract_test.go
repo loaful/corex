@@ -450,7 +450,7 @@ func TestOperatorGuard(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	t.Setenv("CODEX_THREAD_ID", "")
 	if err := putAgent(s, testAgent{Handle: "codex-08", Kind: core.Codex, Role: "implementer", Server: "unix:///t.sock", BlockID: "block:above",
-		SessionID: epic, WindowID: "window:1", AgentPID: os.Getppid()}); err != nil {
+		SessionID: epic, WindowID: "window:1", AgentPID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
 	refused("under a live agent", "operator_only", nil)

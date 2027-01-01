@@ -1,20 +1,17 @@
 package app
 
 import (
-	"os"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-// processAncestors is this process and its ancestors, nearest first. It reads
-// the kernel's process table with sysctl, so a hook's fast path starts no
-// subprocess (about 80 µs for five levels).
-func processAncestors() ([]proc, error) { return processAncestorsOf(os.Getpid()) }
-
 // processAncestorsOf is pid and its ancestors, nearest first; with an error,
-// those read before it.
-func processAncestorsOf(pid int) ([]proc, error) {
+// those read before it. It reads the kernel's process table with sysctl, so a
+// hook's fast path starts no subprocess (about 80 µs for five levels).
+func processAncestorsOf(pid int) ([]proc, error) { return processAncestorsUntil(pid, 0) }
+
+func processAncestorsUntil(pid, stopPID int) ([]proc, error) {
 	var procs []proc
 	for pid > 1 && len(procs) < maxAncestors {
 		k, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
@@ -26,6 +23,9 @@ func processAncestorsOf(pid int) ([]proc, error) {
 			p.Args = readProcArgs(pid)
 		}
 		procs = append(procs, p)
+		if stopPID > 0 && pid == stopPID {
+			break
+		}
 		pid = int(k.Eproc.Ppid)
 	}
 	return procs, nil

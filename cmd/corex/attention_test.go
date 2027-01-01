@@ -14,8 +14,8 @@ import (
 
 // epicAttentionWorld builds an isolated CLI state with a Hub-linked Epic led by
 // claude-01, a reviewer member codex-02, and a personal agent claude-09. Only
-// activeHandle gets os.Getppid() so in-process machine() calls descend cleanly
-// from that single agent.
+// activeHandle gets os.Getpid() so in-process machine() calls descend cleanly
+// from that single agent while default ancestry stops at the test binary.
 func epicAttentionWorld(t *testing.T, activeHandle core.Handle) (s store.Store, session, hub string) {
 	t.Helper()
 	isolate(t)
@@ -50,7 +50,7 @@ func epicAttentionWorld(t *testing.T, activeHandle core.Handle) (s store.Store, 
 	}
 	pidFor := func(h core.Handle) int {
 		if h == activeHandle {
-			return os.Getppid()
+			return os.Getpid()
 		}
 		return exitedPID
 	}

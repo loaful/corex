@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-func processAncestors() ([]proc, error) { return processAncestorsOf(0) }
+func processAncestorsOf(int) ([]proc, error) { return processAncestorsUntil(0, 0) }
 
-func processAncestorsOf(int) ([]proc, error) {
+func processAncestorsUntil(int, int) ([]proc, error) {
 	return nil, fmt.Errorf("reading process ancestry is not supported on %s", runtime.GOOS)
 }
 

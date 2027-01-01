@@ -8,13 +8,11 @@ import (
 	"time"
 )
 
-// processAncestors is this process and its ancestors, nearest first, read
-// from /proc so a hook's fast path starts no subprocess.
-func processAncestors() ([]proc, error) { return processAncestorsOf(os.Getpid()) }
+// processAncestorsOf is pid and its ancestors, nearest first, read from /proc
+// so a hook's fast path starts no subprocess; with an error, those read before it.
+func processAncestorsOf(pid int) ([]proc, error) { return processAncestorsUntil(pid, 0) }
 
-// processAncestorsOf is pid and its ancestors, nearest first; with an error,
-// those read before it.
-func processAncestorsOf(pid int) ([]proc, error) {
+func processAncestorsUntil(pid, stopPID int) ([]proc, error) {
 	var procs []proc
 	for pid > 1 && len(procs) < maxAncestors {
 		st, err := readProcStat(pid)
@@ -26,6 +24,9 @@ func processAncestorsOf(pid int) ([]proc, error) {
 		// ancestor's argv is read.
 		p := proc{PID: pid, Name: st.Name, Args: readProcArgs(pid)}
 		procs = append(procs, p)
+		if stopPID > 0 && pid == stopPID {
+			break
+		}
 		pid = st.PPID
 	}
 	return procs, nil

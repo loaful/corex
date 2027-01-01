@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -96,6 +97,7 @@ func TestMain(m *testing.M) {
 		os.Setenv(k, v)
 	}
 	app.FenceRoot = filepath.Join(root, "fence")
+	app.AncestryStopPID = strconv.Itoa(os.Getpid())
 	for _, v := range hostVars {
 		os.Unsetenv(v)
 	}
@@ -126,7 +128,12 @@ func isolate(t *testing.T) string {
 	}
 	prevFence := app.FenceRoot
 	app.FenceRoot = filepath.Join(home, "fence")
-	t.Cleanup(func() { app.FenceRoot = prevFence })
+	prevStop := app.AncestryStopPID
+	app.AncestryStopPID = strconv.Itoa(os.Getpid())
+	t.Cleanup(func() {
+		app.FenceRoot = prevFence
+		app.AncestryStopPID = prevStop
+	})
 	// Crews come from the working directory's parents: not the host's.
 	t.Chdir(t.TempDir())
 	return home
@@ -231,8 +238,13 @@ func TestSubprocessBuildWorksOfflineWithIsolatedHome(t *testing.T) {
 	}
 }
 
-// fenceFlag builds a test binary on this test's FenceRoot, so the agents and
-// consults it records never reach the user's own per-UID registries.
-func fenceFlag() string {
-	return "-X github.com/loaful/corex/internal/app.FenceRoot=" + app.FenceRoot
+// fenceFlag builds a test binary on this test's FenceRoot and bounded at this
+// test process's ancestry, so the agents and consults it records never reach
+// the user's own per-UID registries and outer harnesses above `go test` never
+// leak into subprocess checks.
+func fenceFlag() string { return fenceFlagAt(app.FenceRoot) }
+
+func fenceFlagAt(fence string) string {
+	return "-X github.com/loaful/corex/internal/app.FenceRoot=" + fence +
+		" -X github.com/loaful/corex/internal/app.AncestryStopPID=" + strconv.Itoa(os.Getpid())
 }

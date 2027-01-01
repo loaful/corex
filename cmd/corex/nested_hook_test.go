@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,9 @@ func TestNestedHarnessHookExitsZeroAndLeavesTheOwner(t *testing.T) {
 	t.Setenv("REX_SESSION", "session:1")
 	t.Setenv("REX_BLOCK", "block:pane")
 	t.Cleanup(func() { app.Diagnostics = os.Stderr })
+	prevStop := app.AncestryStopPID
+	app.AncestryStopPID = strconv.Itoa(os.Getppid())
+	t.Cleanup(func() { app.AncestryStopPID = prevStop })
 
 	s := store.Store{P: store.Paths{Home: dir}}
 	now := time.Now().UTC()

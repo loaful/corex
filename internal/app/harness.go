@@ -52,17 +52,42 @@ func harnessProcess(p proc) bool {
 	return ok
 }
 
-// harnessKind returns the harness kind p runs, if any.
+// harnessKind returns the harness kind p runs, if any. A script runtime that
+// overwrote its argv[0] via process.title (for example Node.js keeping
+// P_comm == "node" while kern.procargs2 argv becomes ["pi", "", ...]) is
+// identified by its argv[0] basename when it matches a known harness kind.
 func harnessKind(p proc) (core.Kind, bool) {
 	name := strings.TrimPrefix(p.Name, "-")
 	if slices.Contains(core.Kinds(), core.Kind(name)) {
 		return core.Kind(name), true
 	}
 	runtime, ok := runtimeProcName(p)
-	if !ok || len(p.Args) < 2 {
+	if !ok {
+		if p.Name == "MainThread" && len(p.Args) > 0 {
+			return harnessArg0Kind(p.Args[0])
+		}
+		return "", false
+	}
+	if len(p.Args) > 0 {
+		if kind, ok := harnessArg0Kind(p.Args[0]); ok {
+			return kind, true
+		}
+	}
+	if len(p.Args) < 2 {
 		return "", false
 	}
 	return harnessInRuntimeArgs(runtime, p.Args[1:])
+}
+
+func harnessArg0Kind(arg0 string) (core.Kind, bool) {
+	if arg0 == "" {
+		return "", false
+	}
+	base := strings.TrimPrefix(filepath.Base(filepath.ToSlash(arg0)), "-")
+	if slices.Contains(core.Kinds(), core.Kind(base)) {
+		return core.Kind(base), true
+	}
+	return "", false
 }
 
 func harnessInRuntimeArgs(runtime string, args []string) (core.Kind, bool) {

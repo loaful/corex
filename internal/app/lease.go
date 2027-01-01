@@ -3,7 +3,9 @@ package app
 import (
 	"errors"
 	"fmt"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/loaful/corex/internal/core"
@@ -265,6 +267,33 @@ func isShell(name string) bool {
 		return true
 	}
 	return false
+}
+
+// AncestryStopPID, when non-empty, bounds processAncestors at that PID
+// (inclusive, stopping before walking to its parent). It is set only by Go
+// test wiring or build-time -ldflags -X on test binaries (like FenceRoot),
+// never by an environment variable.
+var AncestryStopPID string
+
+func ancestryStopPID() (int, error) {
+	if AncestryStopPID == "" {
+		return 0, nil
+	}
+	pid, err := strconv.Atoi(AncestryStopPID)
+	if err != nil || pid <= 0 {
+		return 0, fmt.Errorf("invalid AncestryStopPID %q", AncestryStopPID)
+	}
+	return pid, nil
+}
+
+// processAncestors is this process and its ancestors, nearest first, bounded
+// at AncestryStopPID when set.
+func processAncestors() ([]proc, error) {
+	stop, err := ancestryStopPID()
+	if err != nil {
+		return nil, err
+	}
+	return processAncestorsUntil(os.Getpid(), stop)
 }
 
 func (e Env) ancestors() ([]proc, error) {

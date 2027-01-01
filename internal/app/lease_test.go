@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -240,6 +241,36 @@ func TestProcessAncestorsAreNamed(t *testing.T) {
 	self := filepath.Base(os.Args[0])
 	if a[0].Name == "" || !strings.HasPrefix(self, a[0].Name) {
 		t.Errorf("this process is named %q, want a prefix of %q", a[0].Name, self)
+	}
+}
+
+func TestAncestryStopPIDBoundsWalk(t *testing.T) {
+	orig := AncestryStopPID
+	t.Cleanup(func() { AncestryStopPID = orig })
+
+	AncestryStopPID = strconv.Itoa(os.Getpid())
+	a, err := processAncestors()
+	if err != nil {
+		t.Fatalf("stop at self: %v", err)
+	}
+	if len(a) != 1 || a[0].PID != os.Getpid() {
+		t.Fatalf("stop at self = %+v, want only pid %d", a, os.Getpid())
+	}
+
+	AncestryStopPID = strconv.Itoa(os.Getppid())
+	a, err = processAncestors()
+	if err != nil {
+		t.Fatalf("stop at parent: %v", err)
+	}
+	if len(a) != 2 || a[0].PID != os.Getpid() || a[1].PID != os.Getppid() {
+		t.Fatalf("stop at parent = %+v, want [%d, %d]", a, os.Getpid(), os.Getppid())
+	}
+
+	for _, bad := range []string{"0", "-1", "not-a-pid"} {
+		AncestryStopPID = bad
+		if _, err := processAncestors(); err == nil {
+			t.Errorf("AncestryStopPID=%q: expected error, got nil", bad)
+		}
 	}
 }
 
