@@ -121,7 +121,14 @@ func (e Env) EpicStateOf(session string) (EpicStateView, error) {
 	return e.epicStateView(st)
 }
 
-// epicStateView is st as the projection shows it.
+// epicStateView is st as the committed projection shows it at st.StateSeq.
+// Unlike cockpit reads (cockpitLifecycle, which surface a closed lifecycle.json
+// tombstone immediately across a pre-projection crash window), epicStateView
+// intentionally preserves the committed state_seq boundary: Hub-scoped `epic
+// state` filters closed Epics via epicOfHub, while unscoped reads reflect the
+// snapshot committed at st.StateSeq until close completion, retry, or sweep
+// reconciliation commits the closed lifecycle, intervention resolutions, and
+// journal removal together in projectLifecycle.
 func (e Env) epicStateView(st store.EpicState) (EpicStateView, error) {
 	v := EpicStateView{Schema: st.Schema, SessionID: st.SessionID, StateSeq: st.StateSeq, UpdatedAt: st.UpdatedAt,
 		GrantRevision: st.GrantRevision, WorkEpoch: epicWorkEpoch(st), Health: st.Health, Progress: st.Progress, Observed: cachedObserved(st), Interventions: st.Interventions,

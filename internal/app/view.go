@@ -310,11 +310,8 @@ func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	var lc store.EpicLifecycle
-	hasLC := false
-	if hasState && st.Lifecycle != nil {
-		lc, hasLC = *st.Lifecycle, true
-	} else if lc, hasLC, err = e.Store.EpicLifecycle(id); err != nil {
+	lc, hasLC, err := e.cockpitLifecycle(id, st, hasState)
+	if err != nil {
 		return nil, err
 	}
 	g, hasGrant, err := e.grantHead(id)

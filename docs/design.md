@@ -4204,7 +4204,10 @@ its explicit edges: `partial_start` once `session.create` returned,
 `closed`. A state never moves back (`EpicLifecycle.Advance`), so a
 reconciliation that sees the lead adopted after a hand-back changes
 nothing. It also holds the Epic's name, physical directory, crew, the
-personal agent that opened it, and the op ids that opened and closed it.
+personal agent that opened it, the op ids that opened and closed it, and
+the verified hand-back pin (`closed_hand_back_seq` and
+`closed_hand_back_digest`) when the Epic closed with `--hand-back <seq>`
+(omitted on unpinned closes and pre-upgrade tombstones).
 Its writers hold `epic-lifecycle.lock`, taken before the lifecycle lock
 wherever both are held. These records are written at the edges; what Rex
 shows is read live.
@@ -4646,7 +4649,13 @@ N+1 fan-out; `--include-closed` additionally scans existing closed
 under the same Hub and `--personal` scope. Closed unlinked Epics are authorized
 strictly from `closed_links` captured on `epic-ops` / `lifecycle.json` before
 the first unlink (pre-upgrade tombstones lacking `closed_links` fail closed
-unless a surviving link still exists), and any closed Epic that still carries a
+unless a surviving link still exists), with `lifecycle.closed_hand_back_seq`
+and `lifecycle.closed_hand_back_digest` projected when the Epic closed with
+`--hand-back <seq>` and omitted otherwise (cockpit list/show views prefer the
+durable closed `lifecycle.json` tombstone if `state.json` lags across a
+projection failure, whereas revisioned `epic state` keeps its committed
+`state_seq` snapshot until `projectLifecycle` commits the close transition),
+and any closed Epic that still carries a
 surviving link is excluded from the default live list and gated by
 `--include-closed` + `--closed-within`. `epic list` gives each open Epic
 `waits` (`WaitsOf`): what waits on the Operator, by `epicWaits` as `hub take`

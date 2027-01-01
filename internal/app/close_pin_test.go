@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -401,4 +402,476 @@ func TestPinnedCloseRefusesAnUnpublishedHandBackWithNoGrant(t *testing.T) {
 	if err := dryClose(e, closer); err != nil {
 		t.Errorf("an unpinned close with no grant: %v", err)
 	}
+}
+
+// A pinned close persists closed_hand_back_seq and closed_hand_back_digest on
+// EpicLifecycle and EpicState and projects them on ReadCockpitView
+// (--include-closed), whether keyed or unkeyed; an unpinned keyed close (or
+// forced close without --hand-back) leaves both zero and omitted even when
+// close_op_id and hand_backs are present, and a later pinned closedAlready
+// call does not retroactively stamp a pin onto an unpinned close tombstone.
+func TestClosePinPersistedAndProjectedOnClosedReads(t *testing.T) {
+	readClosedLifecycle := func(t *testing.T, e Env, hub, session string) map[string]any {
+		t.Helper()
+		raw, err := e.ReadCockpitView(t.Context(), userEnv, CockpitViewRequest{Hub: hub, IncludeClosed: true})
+		if err != nil {
+			t.Fatalf("ReadCockpitView(IncludeClosed): %v", err)
+		}
+		var doc struct {
+			Epics []struct {
+				SessionID string         `json:"session_id"`
+				Lifecycle map[string]any `json:"lifecycle"`
+			} `json:"epics"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("decode cockpit view: %v\n%s", err, raw)
+		}
+		for _, ep := range doc.Epics {
+			if ep.SessionID == session {
+				return ep.Lifecycle
+			}
+		}
+		t.Fatalf("closed session %s missing from ReadCockpitView(IncludeClosed):\n%s", session, raw)
+		return nil
+	}
+
+	t.Run("pinned keyed close persists and projects pin", func(t *testing.T) {
+		e, _, lead, closer := handBackWorld(t)
+		hb, _, err := recordPinned(e, lead, HandBackRequest{Body: "## Review queue\n- S1 merged\n"})
+		if err != nil || hb.Seq != 1 {
+			t.Fatalf("hand-back: %+v %v", hb, err)
+		}
+		lcBefore, _, _ := e.Store.EpicLifecycle("session:epic")
+		hub := lcBefore.Hub.Dir()
+
+		res, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "close it", Force: true, OpID: "op-pinned", HandBack: hb.Seq})
+		if err != nil || res.LifecycleState != store.EpicClosed {
+			t.Fatalf("pinned close: %+v %v", res, err)
+		}
+		lc, ok, err := e.Store.EpicLifecycle("session:epic")
+		if err != nil || !ok || lc.ClosedHandBackSeq != hb.Seq || lc.ClosedHandBackDigest != hb.Digest || lc.CloseOpID != "op-pinned" {
+			t.Fatalf("lifecycle after pinned close: %+v %v %v", lc, ok, err)
+		}
+		st, ok, err := e.Store.EpicStateOf("session:epic")
+		if err != nil || !ok || st.Lifecycle == nil || st.Lifecycle.ClosedHandBackSeq != hb.Seq || st.Lifecycle.ClosedHandBackDigest != hb.Digest {
+			t.Fatalf("state after pinned close: %+v %v %v", st.Lifecycle, ok, err)
+		}
+		shown := readClosedLifecycle(t, e, hub, "session:epic")
+		if shown["state"] != store.EpicClosed || shown["close_op_id"] != "op-pinned" ||
+			shown["closed_hand_back_seq"] != float64(hb.Seq) || shown["closed_hand_back_digest"] != hb.Digest {
+			t.Fatalf("projected pinned closed lifecycle: %+v", shown)
+		}
+	})
+
+	t.Run("pinned unkeyed close persists and projects pin", func(t *testing.T) {
+		e, _, lead, closer := handBackWorld(t)
+		hb, _, err := recordPinned(e, lead, HandBackRequest{Body: "## Review queue\n- S1 merged\n"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lcBefore, _, _ := e.Store.EpicLifecycle("session:epic")
+		hub := lcBefore.Hub.Dir()
+
+		res, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "close it", Force: true, HandBack: hb.Seq})
+		if err != nil || res.LifecycleState != store.EpicClosed {
+			t.Fatalf("unkeyed pinned close: %+v %v", res, err)
+		}
+		shown := readClosedLifecycle(t, e, hub, "session:epic")
+		if shown["closed_hand_back_seq"] != float64(hb.Seq) || shown["closed_hand_back_digest"] != hb.Digest {
+			t.Fatalf("projected unkeyed pinned closed lifecycle: %+v", shown)
+		}
+		if _, hasOp := shown["close_op_id"]; hasOp {
+			t.Errorf("unkeyed pinned close unexpectedly set close_op_id: %+v", shown)
+		}
+	})
+
+	t.Run("unpinned keyed close omits pin and closedAlready does not fabricate one", func(t *testing.T) {
+		e, _, lead, closer := handBackWorld(t)
+		hb, _, err := recordPinned(e, lead, HandBackRequest{Body: "## Review queue\n- S1 merged\n"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lcBefore, _, _ := e.Store.EpicLifecycle("session:epic")
+		hub := lcBefore.Hub.Dir()
+
+		res, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "close it", Force: true, OpID: "op-unpinned"})
+		if err != nil || res.LifecycleState != store.EpicClosed {
+			t.Fatalf("unpinned keyed close: %+v %v", res, err)
+		}
+		lc, ok, err := e.Store.EpicLifecycle("session:epic")
+		if err != nil || !ok || lc.CloseOpID != "op-unpinned" || len(lc.HandBacks) != 1 || lc.ClosedHandBackSeq != 0 || lc.ClosedHandBackDigest != "" {
+			t.Fatalf("lifecycle after unpinned keyed close: %+v %v %v", lc, ok, err)
+		}
+		shown := readClosedLifecycle(t, e, hub, "session:epic")
+		if shown["close_op_id"] != "op-unpinned" {
+			t.Fatalf("expected close_op_id on unpinned keyed close: %+v", shown)
+		}
+		if _, has := shown["closed_hand_back_seq"]; has {
+			t.Errorf("unpinned keyed close leaked closed_hand_back_seq: %+v", shown)
+		}
+		if _, has := shown["closed_hand_back_digest"]; has {
+			t.Errorf("unpinned keyed close leaked closed_hand_back_digest: %+v", shown)
+		}
+
+		// A later pinned idempotent request hits closedAlready (Changed=false)
+		// and must not retroactively stamp a close pin onto the unpinned tombstone.
+		again, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "close it", OpID: "op-late-pin", HandBack: hb.Seq})
+		if err != nil || again.Changed || again.LifecycleState != store.EpicClosed {
+			t.Fatalf("late pinned closedAlready: %+v %v", again, err)
+		}
+		shownAfter := readClosedLifecycle(t, e, hub, "session:epic")
+		if _, has := shownAfter["closed_hand_back_seq"]; has {
+			t.Errorf("closedAlready fabricated closed_hand_back_seq: %+v", shownAfter)
+		}
+		if _, has := shownAfter["closed_hand_back_digest"]; has {
+			t.Errorf("closedAlready fabricated closed_hand_back_digest: %+v", shownAfter)
+		}
+	})
+
+	t.Run("forced unpinned close omits pin", func(t *testing.T) {
+		e, _, lead, closer := handBackWorld(t)
+		if _, _, err := recordPinned(e, lead, HandBackRequest{Body: "## Review queue\n- S1 merged\n"}); err != nil {
+			t.Fatal(err)
+		}
+		lcBefore, _, _ := e.Store.EpicLifecycle("session:epic")
+		hub := lcBefore.Hub.Dir()
+
+		res, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "force close", Force: true})
+		if err != nil || res.LifecycleState != store.EpicClosed {
+			t.Fatalf("forced unpinned close: %+v %v", res, err)
+		}
+		shown := readClosedLifecycle(t, e, hub, "session:epic")
+		if _, has := shown["closed_hand_back_seq"]; has {
+			t.Errorf("forced unpinned close leaked closed_hand_back_seq: %+v", shown)
+		}
+		if _, has := shown["closed_hand_back_digest"]; has {
+			t.Errorf("forced unpinned close leaked closed_hand_back_digest: %+v", shown)
+		}
+	})
+}
+
+// Crash-recovery replay of a pinned close preserves closed_hand_back_seq and
+// closed_hand_back_digest across every crash boundary: before kill, mid-unlink,
+// and after lifecycle tombstone persistence but before EpicState projection.
+func TestPinnedCloseCrashRecoveryPreservesClosePin(t *testing.T) {
+	readClosed := func(t *testing.T, e Env, hub string) map[string]any {
+		t.Helper()
+		raw, err := e.ReadCockpitView(t.Context(), userEnv, CockpitViewRequest{Hub: hub, IncludeClosed: true})
+		if err != nil {
+			t.Fatalf("ReadCockpitView: %v", err)
+		}
+		var doc struct {
+			Epics []struct {
+				SessionID string         `json:"session_id"`
+				Lifecycle map[string]any `json:"lifecycle"`
+			} `json:"epics"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("decode cockpit view: %v\n%s", err, raw)
+		}
+		for _, ep := range doc.Epics {
+			if ep.SessionID == "session:epic" {
+				return ep.Lifecycle
+			}
+		}
+		t.Fatalf("session:epic missing from closed list:\n%s", raw)
+		return nil
+	}
+
+	t.Run("replay after mid-kill failure", func(t *testing.T) {
+		e, term, _, lead, closer := handBackWorldTerm(t)
+		hb, _, err := recordPinned(e, lead, HandBackRequest{Body: "done"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lcBefore, _, _ := e.Store.EpicLifecycle("session:epic")
+		hub := lcBefore.Hub.Dir()
+
+		req := CloseRequest{Session: "session:epic", Asked: "close it", Force: true, OpID: "close-replay-kill", HandBack: hb.Seq}
+		term.killErr = errors.New("rex unreachable during kill")
+		if _, err := closeEpic(e, closer, req); err == nil {
+			t.Fatal("expected first close to fail during KillSession")
+		}
+		// Still not closed yet, so lifecycle carries no close pin.
+		if lc, _, _ := e.Store.EpicLifecycle("session:epic"); lc.State == store.EpicClosed || lc.ClosedHandBackSeq != 0 || lc.ClosedHandBackDigest != "" {
+			t.Fatalf("partial close mutated closed pin prematurely: %+v", lc)
+		}
+
+		term.killErr = nil
+		res, err := closeEpic(e, closer, req)
+		if err != nil || !res.Replayed || res.LifecycleState != store.EpicClosed {
+			t.Fatalf("replay close after kill error: %+v %v", res, err)
+		}
+		shown := readClosed(t, e, hub)
+		if shown["closed_hand_back_seq"] != float64(hb.Seq) || shown["closed_hand_back_digest"] != hb.Digest {
+			t.Fatalf("replayed pinned close lost pin: %+v", shown)
+		}
+	})
+
+	t.Run("replay after crash between lifecycle tombstone and EpicState projection", func(t *testing.T) {
+		e, _, lead, closer := handBackWorld(t)
+		hb, _, err := recordPinned(e, lead, HandBackRequest{Body: "done"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lcBefore, _, _ := e.Store.EpicLifecycle("session:epic")
+		hub := lcBefore.Hub.Dir()
+
+		// Ensure state.json exists pre-close so we prove stale state.json cannot hide the close pin.
+		if err := e.projectLifecycle(t.Context(), "session:epic", e.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		statePath := e.Paths.StatePath("session:epic")
+		if err := os.Chmod(statePath, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(statePath, 0o600) })
+
+		req := CloseRequest{Session: "session:epic", Asked: "close it", Force: true, OpID: "close-replay-state", HandBack: hb.Seq}
+		if _, err := closeEpic(e, closer, req); err == nil {
+			t.Fatal("expected close to fail while state.json is unwritable")
+		}
+		if err := os.Chmod(statePath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// lifecycle.json already holds the closed tombstone with pin, while state.json is still pre-close.
+		if lc, ok, err := e.Store.EpicLifecycle("session:epic"); err != nil || !ok || lc.State != store.EpicClosed || lc.ClosedHandBackSeq != hb.Seq || lc.ClosedHandBackDigest != hb.Digest {
+			t.Fatalf("tombstone after projection failure: %+v %v %v", lc, ok, err)
+		}
+		if st, ok, err := e.Store.EpicStateOf("session:epic"); err != nil || !ok || st.Lifecycle == nil || st.Lifecycle.State == store.EpicClosed {
+			t.Fatalf("expected pre-close state.json before retry: %+v %v %v", st.Lifecycle, ok, err)
+		}
+		// Even before retry heals state.json, epic list --include-closed must project the authoritative closed tombstone pin.
+		preRetry := readClosed(t, e, hub)
+		if preRetry["state"] != store.EpicClosed || preRetry["closed_hand_back_seq"] != float64(hb.Seq) || preRetry["closed_hand_back_digest"] != hb.Digest {
+			t.Fatalf("pre-retry closed read missed authoritative tombstone pin: %+v", preRetry)
+		}
+
+		res, err := closeEpic(e, closer, req)
+		if err != nil || !res.Replayed || res.LifecycleState != store.EpicClosed {
+			t.Fatalf("replay close after state failure: %+v %v", res, err)
+		}
+		stAfter, ok, err := e.Store.EpicStateOf("session:epic")
+		if err != nil || !ok || stAfter.Lifecycle == nil || stAfter.Lifecycle.State != store.EpicClosed ||
+			stAfter.Lifecycle.ClosedHandBackSeq != hb.Seq || stAfter.Lifecycle.ClosedHandBackDigest != hb.Digest {
+			t.Fatalf("state.json after replay: %+v %v %v", stAfter.Lifecycle, ok, err)
+		}
+		postRetry := readClosed(t, e, hub)
+		if postRetry["closed_hand_back_seq"] != float64(hb.Seq) || postRetry["closed_hand_back_digest"] != hb.Digest {
+			t.Fatalf("post-retry closed read lost pin: %+v", postRetry)
+		}
+	})
+}
+
+// Multi-Hub close immutability: when Hub A closes an Epic while Hub B still
+// holds a surviving link, Hub B's closed read sees Hub A's close pin (or
+// absence of one), and Hub B later unlinking via close neither erases a pinned
+// close nor fabricates a pin onto an unpinned close.
+func TestMultiHubClosePinImmutability(t *testing.T) {
+	setup := func(t *testing.T) (Env, Location, Location, string, string, store.HandBack) {
+		t.Helper()
+		e, _, lead, closerA := handBackWorld(t)
+		hb, _, err := recordPinned(e, lead, HandBackRequest{Body: "done"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lc, _, _ := e.Store.EpicLifecycle("session:epic")
+		hubA := lc.Hub.Dir()
+		hubB := physical(t, t.TempDir())
+		hubBKey := core.NewHubKey(fakeServer, hubB)
+		putHub(t, e, "session:hub-b", hubBKey)
+		add(t, e, seed{Handle: "claude-09", Kind: core.Claude, Role: core.PersonalRole, Server: fakeServer, BlockID: "block:pb", SessionID: "session:hub-b", WindowID: "window:hb", Cwd: hubB, AgentPID: fakePID + 9002})
+		if err := e.Store.PutLink(core.Link{
+			Hub:               hubBKey,
+			Personal:          core.SessionKey{Server: fakeServer, SessionID: "session:hub-b"},
+			PreferredPersonal: "claude-09",
+			Epic:              core.SessionKey{Server: fakeServer, SessionID: "session:epic"},
+			CreatedBy:         "claude-09",
+			CreatedAt:         e.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return e, closerA, Location{Block: "block:pb"}, hubA, hubB, hb
+	}
+
+	readClosedFor := func(t *testing.T, e Env, hub string) map[string]any {
+		t.Helper()
+		raw, err := e.ReadCockpitView(t.Context(), userEnv, CockpitViewRequest{Hub: hub, IncludeClosed: true})
+		if err != nil {
+			t.Fatalf("ReadCockpitView(%s): %v", hub, err)
+		}
+		var doc struct {
+			Epics []struct {
+				SessionID string         `json:"session_id"`
+				Lifecycle map[string]any `json:"lifecycle"`
+			} `json:"epics"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("decode: %v\n%s", err, raw)
+		}
+		for _, ep := range doc.Epics {
+			if ep.SessionID == "session:epic" {
+				return ep.Lifecycle
+			}
+		}
+		t.Fatalf("session:epic missing for hub %s:\n%s", hub, raw)
+		return nil
+	}
+
+	t.Run("pinned close survives second hub unpinned unlink", func(t *testing.T) {
+		e, closerA, closerB, _, hubB, hb := setup(t)
+		if _, err := closeEpic(e, closerA, CloseRequest{Session: "session:epic", Asked: "close it", Force: true, OpID: "op-a", HandBack: hb.Seq}); err != nil {
+			t.Fatalf("hub A pinned close: %v", err)
+		}
+		// Hub B sees the pinned close via its surviving link under --include-closed
+		// and on `epic show` (SessionView.Lifecycle).
+		viaLink := readClosedFor(t, e, hubB)
+		if viaLink["closed_hand_back_seq"] != float64(hb.Seq) || viaLink["closed_hand_back_digest"] != hb.Digest {
+			t.Fatalf("hub B surviving-link read: %+v", viaLink)
+		}
+		showRaw, err := e.ReadCockpitView(t.Context(), userEnv, CockpitViewRequest{Hub: hubB, Session: "session:epic"})
+		if err != nil {
+			t.Fatalf("hub B epic show on closed surviving link: %v", err)
+		}
+		var showDoc struct {
+			Lifecycle map[string]any `json:"lifecycle"`
+		}
+		if err := json.Unmarshal(showRaw, &showDoc); err != nil || showDoc.Lifecycle["closed_hand_back_seq"] != float64(hb.Seq) || showDoc.Lifecycle["closed_hand_back_digest"] != hb.Digest {
+			t.Fatalf("hub B epic show lifecycle = %+v (%v)", showDoc.Lifecycle, err)
+		}
+		// Hub B unlinks with an unpinned close; Hub A's pin must remain intact.
+		if _, err := closeEpic(e, closerB, CloseRequest{Session: "session:epic", Asked: "close it", Force: true}); err != nil {
+			t.Fatalf("hub B unpinned close: %v", err)
+		}
+		afterUnlink := readClosedFor(t, e, hubB)
+		if afterUnlink["closed_hand_back_seq"] != float64(hb.Seq) || afterUnlink["closed_hand_back_digest"] != hb.Digest {
+			t.Fatalf("hub B unpinned close erased hub A pin: %+v", afterUnlink)
+		}
+	})
+
+	t.Run("unpinned close stays unpinned after second hub pinned unlink", func(t *testing.T) {
+		e, closerA, closerB, _, hubB, hb := setup(t)
+		if _, err := closeEpic(e, closerA, CloseRequest{Session: "session:epic", Asked: "close it", Force: true, OpID: "op-a"}); err != nil {
+			t.Fatalf("hub A unpinned close: %v", err)
+		}
+		if _, err := closeEpic(e, closerB, CloseRequest{Session: "session:epic", Asked: "close it", Force: true, HandBack: hb.Seq}); err != nil {
+			t.Fatalf("hub B pinned close: %v", err)
+		}
+		afterUnlink := readClosedFor(t, e, hubB)
+		if _, has := afterUnlink["closed_hand_back_seq"]; has {
+			t.Errorf("hub B late pinned close fabricated closed_hand_back_seq: %+v", afterUnlink)
+		}
+		if _, has := afterUnlink["closed_hand_back_digest"]; has {
+			t.Errorf("hub B late pinned close fabricated closed_hand_back_digest: %+v", afterUnlink)
+		}
+	})
+
+	t.Run("surviving link after projection failure still surfaces closed pin on list and show", func(t *testing.T) {
+		e, closerA, _, _, hubB, hb := setup(t)
+		// Seed committed pre-close state.json and a stored view.json so we prove
+		// both cockpitSession (without view.json) and withStored (with view.json)
+		// as well as default and --include-closed epic list resolve the closed tombstone.
+		if err := e.projectLifecycle(t.Context(), "session:epic", e.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		stPre, ok, err := e.Store.EpicStateOf("session:epic")
+		if err != nil || !ok || stPre.Lifecycle == nil || stPre.Lifecycle.State != store.EpicHandBack {
+			t.Fatalf("pre-close state: %+v %v %v", stPre.Lifecycle, ok, err)
+		}
+		statePath := e.Paths.StatePath("session:epic")
+		if err := os.Chmod(statePath, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(statePath, 0o600) })
+
+		req := CloseRequest{Session: "session:epic", Asked: "close it", Force: true, OpID: "op-a-proj-fail", HandBack: hb.Seq}
+		if _, err := closeEpic(e, closerA, req); err == nil {
+			t.Fatal("expected close to fail while state.json is unwritable")
+		}
+		if err := os.Chmod(statePath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Hub B default live list must exclude the closed Epic even while state.json lags.
+		liveRaw, err := e.ReadCockpitView(t.Context(), userEnv, CockpitViewRequest{Hub: hubB})
+		if err != nil {
+			t.Fatalf("hub B default list: %v", err)
+		}
+		var liveDoc struct {
+			Epics []CockpitEpic `json:"epics"`
+		}
+		if err := json.Unmarshal(liveRaw, &liveDoc); err != nil {
+			t.Fatalf("decode hub B default list: %v", err)
+		}
+		if len(liveDoc.Epics) != 0 {
+			t.Fatalf("hub B default list leaked closed Epic while state.json lagged: %+v", liveDoc.Epics)
+		}
+
+		// Hub B --include-closed must return state=closed with the pin and no hand_back obligation.
+		incRaw, err := e.ReadCockpitView(t.Context(), userEnv, CockpitViewRequest{Hub: hubB, IncludeClosed: true})
+		if err != nil {
+			t.Fatalf("hub B include-closed list: %v", err)
+		}
+		var incDoc struct {
+			Epics []struct {
+				SessionID  string         `json:"session_id"`
+				Obligation string         `json:"obligation"`
+				Lifecycle  map[string]any `json:"lifecycle"`
+			} `json:"epics"`
+		}
+		if err := json.Unmarshal(incRaw, &incDoc); err != nil || len(incDoc.Epics) != 1 {
+			t.Fatalf("hub B include-closed list: %s (%v)", incRaw, err)
+		}
+		if ep := incDoc.Epics[0]; ep.Obligation != "" || ep.Lifecycle["state"] != store.EpicClosed ||
+			ep.Lifecycle["closed_hand_back_seq"] != float64(hb.Seq) || ep.Lifecycle["closed_hand_back_digest"] != hb.Digest {
+			t.Fatalf("hub B include-closed entry = %+v", ep)
+		}
+
+		checkShow := func(label string) {
+			t.Helper()
+			showRaw, err := e.ReadCockpitView(t.Context(), userEnv, CockpitViewRequest{Hub: hubB, Session: "session:epic"})
+			if err != nil {
+				t.Fatalf("%s: %v", label, err)
+			}
+			var showDoc struct {
+				Lifecycle map[string]any `json:"lifecycle"`
+			}
+			if err := json.Unmarshal(showRaw, &showDoc); err != nil || showDoc.Lifecycle["state"] != store.EpicClosed ||
+				showDoc.Lifecycle["closed_hand_back_seq"] != float64(hb.Seq) || showDoc.Lifecycle["closed_hand_back_digest"] != hb.Digest {
+				t.Fatalf("%s lifecycle = %+v (%v)", label, showDoc.Lifecycle, err)
+			}
+		}
+		// Without view.json (cockpitSession path).
+		checkShow("hub B show without view.json")
+		// With view.json (withStored path).
+		if err := e.Store.PutView("session:epic", SessionView{
+			Schema:  ViewSchema,
+			Session: ViewSession{Server: fakeServer, SessionID: "session:epic", Epic: "epic"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		checkShow("hub B show with view.json")
+
+		// Revisioned `epic state` keeps its committed pre-close state_seq snapshot until
+		// replay commits the close transition atomically via projectLifecycle.
+		preState, err := e.EpicStateOf("session:epic")
+		if err != nil {
+			t.Fatalf("EpicStateOf pre-replay: %v", err)
+		}
+		if preState.StateSeq != stPre.StateSeq || preState.Lifecycle == nil || preState.Lifecycle.State != store.EpicHandBack ||
+			preState.Lifecycle.ClosedHandBackSeq != 0 || preState.Lifecycle.ClosedHandBackDigest != "" {
+			t.Fatalf("EpicStateOf pre-replay mutated committed snapshot: %+v", preState)
+		}
+		if _, err := closeEpic(e, closerA, req); err != nil {
+			t.Fatalf("replay close: %v", err)
+		}
+		postState, err := e.EpicStateOf("session:epic")
+		if err != nil {
+			t.Fatalf("EpicStateOf post-replay: %v", err)
+		}
+		if postState.StateSeq <= stPre.StateSeq || postState.Lifecycle == nil || postState.Lifecycle.State != store.EpicClosed ||
+			postState.Lifecycle.ClosedHandBackSeq != hb.Seq || postState.Lifecycle.ClosedHandBackDigest != hb.Digest {
+			t.Fatalf("EpicStateOf post-replay = %+v", postState)
+		}
+	})
 }

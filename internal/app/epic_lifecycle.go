@@ -181,7 +181,11 @@ func (e Env) advanceEpic(ctx context.Context, seed store.EpicLifecycle, state st
 	if lc.OpenedAt.IsZero() && (state == store.EpicPartialStart || state == store.EpicOpened) {
 		lc.OpenedAt = now
 	}
-	lc.Advance(state, now)
+	transitioned := lc.Advance(state, now)
+	if transitioned && state == store.EpicClosed && (seed.ClosedHandBackSeq != 0 || seed.ClosedHandBackDigest != "") {
+		lc.ClosedHandBackSeq = seed.ClosedHandBackSeq
+		lc.ClosedHandBackDigest = seed.ClosedHandBackDigest
+	}
 	if state == store.EpicClosed {
 		// Persist the closed lifecycle tombstone before marking the close op
 		// complete so replayClose never returns early before lifecycle.json is
@@ -887,6 +891,10 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 	seed := store.EpicLifecycle{SessionID: epic.SessionID, Server: epic.Server, Hub: c.me.Hub, Project: owner.Project.Name, PersonalHandle: owner.Handle, PersonalSessionID: c.personalSession(), Seat: owner.seat(), OpenOpID: openOpID, ClosedLinks: closedLinks}
 	if op != nil {
 		seed.CloseOpID = op.OpID
+	}
+	if pin.set() {
+		seed.ClosedHandBackSeq = pin.Seq
+		seed.ClosedHandBackDigest = pin.Digest
 	}
 	lc, err := e.advanceEpic(ctx, seed, store.EpicClosed, op)
 	if err != nil {

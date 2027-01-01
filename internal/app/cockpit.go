@@ -719,6 +719,28 @@ func (e Env) unlinkedEpic(session string) (core.SessionKey, bool, error) {
 	return core.SessionKey{Server: lc.Server, SessionID: session}, true, nil
 }
 
+// cockpitLifecycle resolves the lifecycle for cockpit and session views
+// (`epic list`, `epic show`). It uses the committed EpicState snapshot unless
+// lifecycle.json already holds the durable closed tombstone while state.json
+// still lags behind (a crash between PutEpicLifecycle and projectLifecycle).
+// Once the snapshot itself is closed, no extra lifecycle.json read runs.
+// Revisioned `epic state` reads keep their strict committed state_seq boundary
+// in epicstate.go.
+func (e Env) cockpitLifecycle(session string, st store.EpicState, hasState bool) (store.EpicLifecycle, bool, error) {
+	if hasState && st.Lifecycle != nil {
+		if st.Lifecycle.State == store.EpicClosed {
+			return *st.Lifecycle, true, nil
+		}
+		if lc, ok, err := e.Store.EpicLifecycle(session); err != nil {
+			return store.EpicLifecycle{}, false, err
+		} else if ok && lc.State == store.EpicClosed {
+			return lc, true, nil
+		}
+		return *st.Lifecycle, true, nil
+	}
+	return e.Store.EpicLifecycle(session)
+}
+
 // cockpitSession is the view of the linked Epic epic, with its stored
 // hand-back, lifecycle, and grant. An Epic whose watcher has not written a
 // view yet but whose lifecycle is recorded synthesizes a view from those
@@ -735,11 +757,8 @@ func (e Env) cockpitSession(epic core.SessionKey) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	var lc store.EpicLifecycle
-	hasLC := false
-	if hasState && st.Lifecycle != nil {
-		lc, hasLC = *st.Lifecycle, true
-	} else if lc, hasLC, err = e.Store.EpicLifecycle(epic.SessionID); err != nil {
+	lc, hasLC, err := e.cockpitLifecycle(epic.SessionID, st, hasState)
+	if err != nil {
 		return nil, err
 	}
 	if !hasLC {
@@ -818,11 +837,8 @@ func (e Env) cockpitEpicView(epic core.SessionKey) (CockpitEpic, *SessionView, e
 	if err != nil {
 		return c, nil, err
 	}
-	var lc store.EpicLifecycle
-	hasLC := false
-	if hasState && st.Lifecycle != nil {
-		lc, hasLC = *st.Lifecycle, true
-	} else if lc, hasLC, err = e.Store.EpicLifecycle(epic.SessionID); err != nil {
+	lc, hasLC, err := e.cockpitLifecycle(epic.SessionID, st, hasState)
+	if err != nil {
 		return c, nil, err
 	}
 	if hasLC {
