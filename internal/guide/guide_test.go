@@ -147,9 +147,9 @@ func TestEpicAndSessionTopicsCloseForceAndPreservedGates(t *testing.T) {
 		t.Error("epic topic still restricts epic close --force to user-only wording")
 	}
 	for _, want := range []string{
-		"stopped, wedged (`turn_error`), or superseded",
-		"not frozen stopped/`turn_error` mail",
-		"Operators may pass `--force` after `epic diff` (kept slots stay on `epic list`; fences hold)",
+		"Close per the Hub's standing instruction or the user's words (`--asked`)",
+		"except stopped/`turn_error` close overrides",
+		"Once closing is authorized, no separate `--force` approval is needed for stopped, wedged, or superseded Epics after `epic diff` (kept slots stay on `epic list`; fences hold)",
 		"a live owner's needs `--force`, only on the user's word",
 	} {
 		if !strings.Contains(flatEpic, want) {

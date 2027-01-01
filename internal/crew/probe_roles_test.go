@@ -354,7 +354,8 @@ func TestOperatorAndCoordinatorCloseForcePolicyAndBudget(t *testing.T) {
 			t.Errorf("%s prompt still blocks epic close --force behind separate user confirmation:\n%s", role, p.Text)
 		}
 		for _, want := range []string{
-			"Close stopped, wedged (`turn_error`), or superseded Epics directly",
+			"Once closing is authorized",
+			"stopped, wedged (`turn_error`), or superseded Epics",
 			"`--force`",
 			"`epic diff`",
 			"kept slots stay on `epic list`",

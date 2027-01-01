@@ -4050,11 +4050,21 @@ with none, asks the user (or the user reads it in the Hub's inbox). On those wor
    never a Hub's session, and with `--hub` one that Hub's lifecycle or a link
    names (`hubAuthorizes`). Unless `--force`, every live agent of the Epic whose role a close
    waits for (`RoleCaps(role).Unrest`) must be at rest (its program status `idle`, `done`, or
-   `error`) and hold no unread mail; one working, blocked on a dialog, or
+   `error`) and hold no waking unread mail (non-urgent passive mail never counts;
+   specifically for `epic close` — not `agent retire` or `consult close` — frozen
+   unread mail in a stopped Epic (`stopped.json`) and unread mail on an idle
+   agent with a matching current-turn `TurnError` (`te.By == turnKey(rec)`, a
+   scoped close-policy override that discards unread mail with the closed Epic)
+   do not hold `not_at_rest`); one working, blocked on a dialog, holding a draft, or
    reporting no state (which cannot be told from working) is named in the
    refusal, and so is a Claude Code agent at its prompt whose status says
    commands of its last turn still run, which a close would kill (it can also
    say `done` over a command an earlier turn started; that one is not seen). An agent whose block Rex no longer has is not in the way.
+   Once closing is authorized (`--asked` / Hub standing instruction), Operators
+   and Coordinators need no separate user confirmation to add `--force` for
+   stopped, wedged (`turn_error`), or superseded Epics after checking `epic diff`
+   (`--force` leaves kept slots intact on `epic list` and never bypasses
+   `--hand-back` or grant-revision fences).
    Unless `--force`, the Epic's worktree must be releasable too (`checkSlots`,
    `slotCheck.refusal`): `git-slot park <slot> --lease <lease> --dry-run`
    answers, by the rules of the park in step 6, and a refusal of its

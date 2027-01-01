@@ -445,4 +445,83 @@ func TestCloseEpicIgnoresFrozenUnreadMailInStoppedOrTurnErroredEpic(t *testing.T
 			})
 		}
 	})
+
+	t.Run("missing --asked is still refused even on stopped or turn_error epic with --force", func(t *testing.T) {
+		for _, mode := range []string{"stopped", "turn_error"} {
+			t.Run(mode, func(t *testing.T) {
+				e, term, loc := closeWorld(t)
+				worker := handleIn(t, e, "block:w")
+				if mode == "stopped" {
+					if err := e.Store.PutEpicStop(store.EpicStop{SessionID: "session:epic", By: "claude-01", At: e.Now().UTC()}); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					rec := recordOf(t, e, worker)
+					if err := e.Store.PutTurnError(worker, store.TurnError{At: e.Now().UTC(), By: turnKey(rec), Detail: "err"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				_, err := closeEpic(e, loc, CloseRequest{Session: "session:epic", Force: true})
+				f, ok := fault.As(err)
+				if !ok || f.Code != fault.ConfirmationRequired || !errors.Is(err, ErrRefused) {
+					t.Fatalf("%s without --asked: err=%v (fault=%+v), want confirmation_required", mode, err, f)
+				}
+				if len(term.killed) != 0 {
+					t.Fatalf("%s without --asked killed %v", mode, term.killed)
+				}
+			})
+		}
+	})
+
+	t.Run("retire and consult close keep waking-mail guard under stopped or turn_error", func(t *testing.T) {
+		// Env.Retire without --force must still refuse an idle peer with waking
+		// unread mail even when its Epic is stopped or the peer holds a matching
+		// TurnError; the exception is strictly scoped to epic close.
+		for _, mode := range []string{"stopped", "turn_error"} {
+			t.Run("retire/"+mode, func(t *testing.T) {
+				e, term, _ := closeWorld(t)
+				worker := handleIn(t, e, "block:w")
+				plantUnreadMail(t, e, worker, "m1", "wake up")
+				if mode == "stopped" {
+					if err := e.Store.PutEpicStop(store.EpicStop{SessionID: "session:epic", By: "claude-01", At: e.Now().UTC()}); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					rec := recordOf(t, e, worker)
+					if err := e.Store.PutTurnError(worker, store.TurnError{At: e.Now().UTC(), By: turnKey(rec), Detail: "err"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				_, err := e.Retire(context.Background(), Location{Server: fakeServer, Block: "block:o"}, RetireRequest{Handle: worker})
+				f, ok := fault.As(err)
+				if !ok || f.Code != fault.Busy || f.Details["reason"] != "not_at_rest" || !strings.Contains(f.Message, "1 unread message") {
+					t.Fatalf("retire/%s: err=%v (fault=%+v), want busy not_at_rest unread", mode, err, f)
+				}
+				if len(term.closed) != 0 {
+					t.Fatalf("retire/%s closed blocks %v", mode, term.closed)
+				}
+			})
+		}
+
+		// consultUnrest without --force must still refuse an adopted consultant
+		// holding waking unread mail even with a matching TurnError.
+		t.Run("consult/turn_error", func(t *testing.T) {
+			e, term, _ := closeWorld(t)
+			worker := handleIn(t, e, "block:w")
+			rec := recordOf(t, e, worker)
+			rec.Kind = core.Codex
+			if err := e.Store.PutIdentity(rec.Identity); err != nil {
+				t.Fatal(err)
+			}
+			plantUnreadMail(t, e, worker, "m1", "wake up")
+			if err := e.Store.PutTurnError(worker, store.TurnError{At: e.Now().UTC(), By: turnKey(rec), Detail: "err"}); err != nil {
+				t.Fatal(err)
+			}
+			term.states = map[string]rex.Status{"block:w": {State: "idle"}}
+			why, err := e.consultUnrest(context.Background(), store.ConsultReceipt{Block: "block:w", Harness: core.Codex}, &rec, string(worker))
+			if err != nil || !strings.Contains(why, "1 unread message") {
+				t.Fatalf("consultUnrest with TurnError = %q, %v; want unread message refusal", why, err)
+			}
+		})
+	})
 }

@@ -1473,7 +1473,7 @@ func TestEpicCloseForceHelpAndPreservedUserForceGates(t *testing.T) {
 			t.Errorf("epic close --force flag lacks %q: %s", want, ec.forceDesc)
 		}
 	}
-	for _, want := range []string{"leaving any kept worktree intact on epic list", "never bypasses --hand-back or grant-revision fences", "Operators and Coordinators may use it for stopped, wedged, or superseded Epics after checking epic diff"} {
+	for _, want := range []string{"leaving any kept worktree intact on epic list", "never bypasses --hand-back or grant-revision fences", "once closing is authorized (--asked), Operators and Coordinators need no separate user confirmation to add --force for stopped, wedged, or superseded Epics after checking epic diff"} {
 		if !strings.Contains(ec.guardrails, want) {
 			t.Errorf("epic close guardrails lack %q: %s", want, ec.guardrails)
 		}
