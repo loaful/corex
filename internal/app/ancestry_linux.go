@@ -19,10 +19,11 @@ func processAncestorsUntil(pid, stopPID int) ([]proc, error) {
 		if err != nil {
 			return procs, err
 		}
-		// comm does not name a runtime reliably here (node's is
-		// "MainThread"), and /proc/<pid>/cmdline is one small read, so every
-		// ancestor's argv is read.
-		p := proc{PID: pid, Name: st.Name, Args: readProcArgs(pid)}
+		// comm does not name a runtime reliably here (node's is "MainThread",
+		// and process.title rewrites both comm and cmdline), so read both
+		// /proc/<pid>/exe (immutable executable path) and /proc/<pid>/cmdline.
+		exe, exeUnreadable := readProcExe(pid)
+		p := proc{PID: pid, Name: st.Name, Exe: exe, ExeUnreadable: exeUnreadable, Args: readProcArgs(pid)}
 		procs = append(procs, p)
 		if stopPID > 0 && pid == stopPID {
 			break
@@ -58,6 +59,14 @@ func readProcArgs(pid int) []string {
 		return nil
 	}
 	return parseProcCmdline(b)
+}
+
+func readProcExe(pid int) (string, bool) {
+	exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+	if err != nil {
+		return "", true
+	}
+	return exe, false
 }
 
 // processStartTime is when pid started, in clock ticks after boot.

@@ -103,9 +103,20 @@ run amend "` + bin + `" epic amend session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 
 	if len(lines) != 3 {
 		t.Fatalf("expected 3 results, got:\n%s", b)
 	}
+	wantReasons := map[string]string{
+		"change": app.GuardUserOnly,
+		"read":   app.GuardOperatorOnly,
+		"amend":  app.GuardOperatorOnly,
+	}
 	for _, l := range lines {
-		if !strings.Contains(l, "exit=6") || !strings.Contains(l, `"reason":"`+app.GuardOperatorOnly+`"`) {
-			t.Errorf("gate did not refuse with exit 6 guard_denied: %s", l)
+		label, _, _ := strings.Cut(l, " ")
+		wantReason, ok := wantReasons[label]
+		if !ok {
+			t.Errorf("unexpected result line: %s", l)
+			continue
+		}
+		if !strings.Contains(l, "exit=6") || !strings.Contains(l, `"code":"guard_denied"`) || !strings.Contains(l, `"reason":"`+wantReason+`"`) {
+			t.Errorf("gate did not refuse %s with exit 6 guard_denied (%s): %s", label, wantReason, l)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(fakeXDG, "corex", "config.toml")); !os.IsNotExist(err) {
@@ -258,6 +269,10 @@ process.exit(r.status === null ? 1 : r.status);
 	cmd = exec.Command(node, runner, "worker", "hub", "add", scratch, "--dry-run", "--json")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Errorf("node process.title=worker changing a setting: %v %s", err, out)
+	}
+	cmd = exec.Command(node, runner, "queue worker for /tmp/pi", "hub", "add", scratch, "--dry-run", "--json")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("node process.title='queue worker for /tmp/pi' changing a setting: %v %s", err, out)
 	}
 	cmd = exec.Command(node, runner, "worker", "epic", "amend", session, "--asked", "z", "--base-revision", "1", "--hub", scratch, "--op-id", "op-title-worker", "--dry-run", "--json")
 	out, err = cmd.CombinedOutput()

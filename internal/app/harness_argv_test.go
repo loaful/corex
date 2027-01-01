@@ -43,9 +43,12 @@ func TestHarnessProcessRuntimeArgv(t *testing.T) {
 		{"node process.title pi padded", proc{PID: fakePID + 7004, Name: "node", Args: []string{"pi", "", ""}}, core.Pi},
 		{"node process.title pi single", proc{PID: fakePID + 7004, Name: "node", Args: []string{"pi"}}, core.Pi},
 		{"node process.title path pi", proc{PID: fakePID + 7004, Name: "node", Args: []string{"/usr/local/bin/pi", ""}}, core.Pi},
+		{"node process.title rel path pi", proc{PID: fakePID + 7004, Name: "node", Args: []string{"./pi", ""}}, core.Pi},
 		{"node process.title claude", proc{PID: fakePID + 7004, Name: "node", Args: []string{"claude", "", ""}}, core.Claude},
 		{"bun process.title codex", proc{PID: fakePID + 7004, Name: "bun", Args: []string{"codex", ""}}, core.Codex},
 		{"linux MainThread process.title pi", proc{PID: fakePID + 7004, Name: "MainThread", Args: []string{"pi"}}, core.Pi},
+		{"linux truncated comm path title with node exe", proc{PID: fakePID + 7004, Name: "/usr/local/bin/", Exe: "/usr/bin/node", Args: []string{"/usr/local/bin/pi"}}, core.Pi},
+		{"linux deleted node exe with path title", proc{PID: fakePID + 7004, Name: "/usr/local/bin/", Exe: "/usr/bin/node (deleted)", Args: []string{"/usr/local/bin/pi"}}, core.Pi},
 	}
 	for _, tc := range harnesses {
 		t.Run("harness/"+tc.name, func(t *testing.T) {
@@ -78,8 +81,15 @@ func TestHarnessProcessRuntimeArgv(t *testing.T) {
 		{"node process.title bridge", proc{PID: fakePID + 7010, Name: "node", Args: []string{"bridge", "", ""}}},
 		{"node process.title pi-bridge", proc{PID: fakePID + 7010, Name: "node", Args: []string{"pi-bridge", "", ""}}},
 		{"node process.title pi-coding-agent", proc{PID: fakePID + 7010, Name: "node", Args: []string{"pi-coding-agent", ""}}},
+		{"node process.title prose with slash pi", proc{PID: fakePID + 7010, Name: "node", Args: []string{"queue worker for /tmp/pi", "", ""}}},
+		{"node process.title prefix slash pi", proc{PID: fakePID + 7010, Name: "node", Args: []string{"worker:/tmp/pi", "", ""}}},
+		{"node process.title bare subdir pi", proc{PID: fakePID + 7010, Name: "node", Args: []string{"worker/pi", "", ""}}},
+		{"node process.title dir trailing slash pi", proc{PID: fakePID + 7010, Name: "node", Args: []string{"/tmp/pi/", "", ""}}},
+		{"node process.title pi with space", proc{PID: fakePID + 7010, Name: "node", Args: []string{"pi worker", "", ""}}},
+		{"node process.title path with space", proc{PID: fakePID + 7010, Name: "node", Args: []string{"/tmp/a b/pi", "", ""}}},
 		{"node empty argv0", proc{PID: fakePID + 7010, Name: "node", Args: []string{"", ""}}},
 		{"linux MainThread process.title worker", proc{PID: fakePID + 7010, Name: "MainThread", Args: []string{"worker"}}},
+		{"linux truncated comm prose with node exe", proc{PID: fakePID + 7010, Name: "queue worker fo", Exe: "/usr/bin/node", Args: []string{"queue worker for /tmp/pi"}}},
 	}
 	for _, tc := range programs {
 		t.Run("user/"+tc.name, func(t *testing.T) {
@@ -179,14 +189,17 @@ func TestAncestryReadsProcessTitleOverwrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
+		name  string
 		title string
 		want  core.Kind
 		ok    bool
 	}{
-		{"pi", core.Pi, true},
-		{"worker", "", false},
+		{"bare pi", "pi", core.Pi, true},
+		{"path pi", "/usr/local/bin/pi", core.Pi, true},
+		{"worker", "worker", "", false},
+		{"prose with slash pi", "queue worker for /tmp/pi", "", false},
 	} {
-		t.Run(tc.title, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command(node, runner, tc.title)
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)

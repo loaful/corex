@@ -168,7 +168,13 @@ var ErrSharedHarness = errors.New("this Codex hook does not run directly under t
 type proc struct {
 	PID  int
 	Name string
-	Args []string
+	// Exe is the kernel's executable path when read (for example
+	// /proc/<pid>/exe on Linux), immune to process.title / comm rewrites.
+	Exe string
+	// ExeUnreadable is true when the OS attempted to read Exe and could not
+	// (for example EACCES on /proc/<pid>/exe).
+	ExeUnreadable bool
+	Args          []string
 }
 
 // runsUnder reports whether ancestors, this process first, place the hook

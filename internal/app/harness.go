@@ -1,9 +1,11 @@
 package app
 
 import (
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/loaful/corex/internal/core"
 )
@@ -27,16 +29,30 @@ func isRuntimeProcess(name string) bool {
 	return false
 }
 
+// procExeBase returns the executable basename of a kernel exe path (stripping
+// Linux's " (deleted)" suffix for binaries replaced while running).
+func procExeBase(exe string) string {
+	if exe == "" {
+		return ""
+	}
+	exe = strings.TrimSuffix(exe, " (deleted)")
+	return strings.TrimPrefix(path.Base(filepath.ToSlash(exe)), "-")
+}
+
 // runtimeProcName reports the script runtime or wrapper name p executes, if
-// any. Linux names a node process by its main thread (comm "MainThread"), so
-// argv[0] is also checked.
+// any. On Linux both comm and argv[0] can be rewritten via process.title (and
+// node's comm defaults to "MainThread"), so the kernel executable path Exe is
+// checked first, then Name, then argv[0].
 func runtimeProcName(p proc) (string, bool) {
+	if exe := procExeBase(p.Exe); isRuntimeProcess(exe) {
+		return exe, true
+	}
 	name := strings.TrimPrefix(p.Name, "-")
 	if isRuntimeProcess(name) {
 		return name, true
 	}
 	if len(p.Args) > 0 {
-		name = strings.TrimPrefix(filepath.Base(p.Args[0]), "-")
+		name = strings.TrimPrefix(path.Base(filepath.ToSlash(p.Args[0])), "-")
 		if isRuntimeProcess(name) {
 			return name, true
 		}
@@ -79,11 +95,29 @@ func harnessKind(p proc) (core.Kind, bool) {
 	return harnessInRuntimeArgs(runtime, p.Args[1:])
 }
 
+// harnessArg0Kind matches an overwritten runtime argv[0] (process.title) only
+// when the whole string is either an exact harness kind (for example "pi" or
+// "-pi") or a clean executable path to one ("/usr/local/bin/pi", "./pi",
+// "../bin/pi"). Arbitrary prose containing a slash (for example "queue worker
+// for /tmp/pi") or a directory path ("/tmp/pi/") is never matched.
 func harnessArg0Kind(arg0 string) (core.Kind, bool) {
-	if arg0 == "" {
+	if arg0 == "" || strings.HasSuffix(arg0, "/") || strings.ContainsRune(arg0, '\\') {
 		return "", false
 	}
-	base := strings.TrimPrefix(filepath.Base(filepath.ToSlash(arg0)), "-")
+	if strings.IndexFunc(arg0, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return "", false
+	}
+	if !strings.ContainsRune(arg0, '/') {
+		base := strings.TrimPrefix(arg0, "-")
+		if slices.Contains(core.Kinds(), core.Kind(base)) {
+			return core.Kind(base), true
+		}
+		return "", false
+	}
+	if !strings.HasPrefix(arg0, "/") && !strings.HasPrefix(arg0, "./") && !strings.HasPrefix(arg0, "../") {
+		return "", false
+	}
+	base := path.Base(arg0)
 	if slices.Contains(core.Kinds(), core.Kind(base)) {
 		return core.Kind(base), true
 	}
