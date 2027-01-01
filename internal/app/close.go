@@ -1266,8 +1266,9 @@ func (e Env) unrestInWith(ctx context.Context, on Terminal, rec *agent, block, n
 // turn starts or completes), `epic close` applies a scoped close-policy
 // override so a wedged/turn-errored Epic is not trapped in not_at_rest;
 // TurnError is a last-turn-failed mark rather than an inject delivery gate, so
-// unread mail in that inbox is discarded with the closed Epic rather than
-// drained. Corrupt stop or turn-error state fails closed.
+// unread mail in that inbox is ignored by the Epic-close check and left
+// undrained (AMQ mailbox cleanup retains mail-bearing handles as mail_present).
+// Corrupt stop or turn-error state fails closed.
 func (e Env) closeUnreadUnrest(rec *agent, name string) (string, error) {
 	why, err := e.unreadUnrest(rec, name)
 	if err != nil || why == "" || rec == nil {

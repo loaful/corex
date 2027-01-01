@@ -4054,7 +4054,8 @@ with none, asks the user (or the user reads it in the Hub's inbox). On those wor
    specifically for `epic close` — not `agent retire` or `consult close` — frozen
    unread mail in a stopped Epic (`stopped.json`) and unread mail on an idle
    agent with a matching current-turn `TurnError` (`te.By == turnKey(rec)`, a
-   scoped close-policy override that discards unread mail with the closed Epic)
+   scoped close-policy override under which unread mail is ignored by the close
+   check and left undrained; AMQ mailbox cleanup keeps mail-bearing handles)
    do not hold `not_at_rest`); one working, blocked on a dialog, holding a draft, or
    reporting no state (which cannot be told from working) is named in the
    refusal, and so is a Claude Code agent at its prompt whose status says
