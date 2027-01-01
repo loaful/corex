@@ -443,7 +443,7 @@ func (c slotCheck) refusal(session string) error {
 	if c.asked && !c.blocks() {
 		return nil
 	}
-	const force = "--force (with an --op-id of its own, if the close has one already) closes it anyway and leaves the worktree as it is, listed on epic list; use it only when the user says to"
+	const force = "--force (with an --op-id of its own, if the close has one already) closes it anyway and leaves the worktree intact on epic list; once closing is authorized, check epic diff first to ensure no uncommitted user work is abandoned"
 	if !c.asked || c.release.Reason == slotNoAnswer {
 		why := "the Epic's records changed while it was checked"
 		if c.asked {
@@ -700,9 +700,9 @@ func (e Env) closeEpic(ctx context.Context, p closePlan, settle *closeSettle) (C
 		if busy, err := e.unsettled(ctx, on, epic); err != nil {
 			return res, err
 		} else if len(busy) > 0 {
-			return res, fault.New(fault.Busy, "not every agent of the Epic is at rest (%s); ask the user again", strings.Join(busy, "; ")).
+			return res, fault.New(fault.Busy, "not every agent of the Epic is at rest (%s)", strings.Join(busy, "; ")).
 				WithCause(ErrRefused).With("reason", "not_at_rest").With("busy", busy).
-				WithHint("--force closes it anyway; use it only when the user says to close it while its agents work").
+				WithHint("wait for active agents to finish, or (once closing is authorized) add --force for stopped, wedged, or superseded Epics after checking epic diff (the worktree stays intact on epic list)").
 				WithNext("corex epic close " + r.Session + " --asked \"<the user's words>\" --force")
 		}
 		_, fenced, err := e.Store.ClosingOf(epic.SessionID)
@@ -1182,7 +1182,7 @@ func (e Env) unsettled(ctx context.Context, on Terminal, epic core.SessionKey) (
 		if !rec.Live() || rec.Server != epic.Server || rec.SessionID != epic.SessionID || !core.RoleCaps(rec.Role).Unrest {
 			continue
 		}
-		why, err := e.unrest(ctx, on, rec)
+		why, err := e.closeUnrest(ctx, on, rec)
 		if err != nil {
 			return nil, err
 		}
@@ -1191,6 +1191,13 @@ func (e Env) unsettled(ctx context.Context, on Terminal, epic core.SessionKey) (
 		}
 	}
 	return busy, nil
+}
+
+// closeUnrest is unrest for `epic close`: it runs the same activity check as
+// unrest, then applies the Epic-close unread-mail policy (closeUnreadUnrest)
+// without relaxing `agent retire` or `consult close`.
+func (e Env) closeUnrest(ctx context.Context, on Terminal, rec agent) (string, error) {
+	return e.unrestInWith(ctx, on, &rec, rec.BlockID, string(rec.Handle), e.closeUnreadUnrest)
 }
 
 // unrest says, "<handle>: <why>", how rec's agent is not at rest: working,
@@ -1205,6 +1212,10 @@ func (e Env) unrest(ctx context.Context, on Terminal, rec agent) (string, error)
 // is the agent adopted there, its unread mail; rec nil for a program that
 // has no AMQ identity yet.
 func (e Env) unrestIn(ctx context.Context, on Terminal, rec *agent, block, name string) (string, error) {
+	return e.unrestInWith(ctx, on, rec, block, name, e.unreadUnrest)
+}
+
+func (e Env) unrestInWith(ctx context.Context, on Terminal, rec *agent, block, name string, unreadCheck func(*agent, string) (string, error)) (string, error) {
 	snap, err := e.assessActivity(ctx, activityRequest{Terminal: on, Agent: rec, Block: block, Policy: LazyScreen})
 	if err != nil {
 		if errors.Is(err, rex.ErrNotFound) {
@@ -1244,7 +1255,36 @@ func (e Env) unrestIn(ctx context.Context, on Terminal, rec *agent, block, name 
 	default:
 		return fmt.Sprintf("%s: reports no state", name), nil
 	}
-	return e.unreadUnrest(rec, name)
+	return unreadCheck(rec, name)
+}
+
+// closeUnreadUnrest is unreadUnrest scoped exclusively to `epic close`.
+// In a stopped Epic (`stopped.json`), doorbells are durably deferred
+// (CodeEpicStopped) and hooks suppress mail (admitMail), so unread mail is
+// frozen and cannot wake an idle agent. For an idle agent whose current turn
+// ended in TurnError (`te.By == turnKey(rec)`, cleared as soon as a healthy
+// turn starts or completes), `epic close` applies a scoped close-policy
+// override so a wedged/turn-errored Epic is not trapped in not_at_rest;
+// TurnError is a last-turn-failed mark rather than an inject delivery gate, so
+// unread mail in that inbox is ignored by the Epic-close check and left
+// undrained (AMQ mailbox cleanup retains mail-bearing handles as mail_present).
+// Corrupt stop or turn-error state fails closed.
+func (e Env) closeUnreadUnrest(rec *agent, name string) (string, error) {
+	why, err := e.unreadUnrest(rec, name)
+	if err != nil || why == "" || rec == nil {
+		return why, err
+	}
+	if stopped, err := e.stopped(*rec); err != nil {
+		return "", err
+	} else if stopped {
+		return "", nil
+	}
+	if te, ok, err := e.Store.TurnError(rec.Handle); err != nil {
+		return "", err
+	} else if ok && te.By == turnKey(*rec) {
+		return "", nil
+	}
+	return why, nil
 }
 
 // unreadUnrest says, "<handle>: <n> unread message(s)", that rec has unread

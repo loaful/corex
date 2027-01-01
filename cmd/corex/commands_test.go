@@ -1437,3 +1437,52 @@ func TestMailReplyStatusNotifyAndDoneLabelsCLI(t *testing.T) {
 		t.Fatalf("a status that answers a status: %+v %v, want it passive", h, err)
 	}
 }
+
+// `epic close --force` allows Operators and Coordinators to close stopped,
+// wedged, or superseded Epics directly after checking `epic diff` (leaving
+// kept slots intact and preserving --hand-back/grant fences), while
+// `agent retire`, `consult close`, and `hub take` keep user-only --force gates.
+func TestEpicCloseForceHelpAndPreservedUserForceGates(t *testing.T) {
+	isolate(t)
+	cmds := map[string]struct {
+		forceDesc  string
+		guardrails string
+	}{}
+	for _, cmd := range registry().Commands {
+		var forceDesc string
+		for _, fl := range cmd.Flags {
+			if fl.Name == "force" {
+				forceDesc = fl.Help
+			}
+		}
+		cmds[cmd.Name()] = struct {
+			forceDesc  string
+			guardrails string
+		}{
+			forceDesc:  forceDesc,
+			guardrails: strings.Join(cmd.Guardrails, "\n"),
+		}
+	}
+
+	ec := cmds["epic close"]
+	if strings.Contains(ec.forceDesc, "only when the user says so") || strings.Contains(ec.guardrails, "only the user authorizes it") {
+		t.Errorf("epic close still restricts --force to separate user authorization:\nflag: %s\nguardrails: %s", ec.forceDesc, ec.guardrails)
+	}
+	for _, want := range []string{"never discards git data", "epic diff"} {
+		if !strings.Contains(ec.forceDesc, want) {
+			t.Errorf("epic close --force flag lacks %q: %s", want, ec.forceDesc)
+		}
+	}
+	for _, want := range []string{"leaving any kept worktree intact on epic list", "never bypasses --hand-back or grant-revision fences", "once closing is authorized (--asked), Operators and Coordinators need no separate user confirmation to add --force for stopped, wedged, or superseded Epics after checking epic diff"} {
+		if !strings.Contains(ec.guardrails, want) {
+			t.Errorf("epic close guardrails lack %q: %s", want, ec.guardrails)
+		}
+	}
+
+	for _, name := range []string{"agent retire", "consult close", "hub take"} {
+		c := cmds[name]
+		if !strings.Contains(c.forceDesc, "only when the user says so") {
+			t.Errorf("%s --force flag lost user-only gate: %q", name, c.forceDesc)
+		}
+	}
+}

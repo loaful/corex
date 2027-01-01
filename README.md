@@ -289,7 +289,7 @@ The exit status says what kind of failure it was; `error.code` names it:
 | 2 | `usage`, `invalid_input`, `confirmation_required` | an unknown command or flag, a value that failed validation before any I/O, or a missing named confirmation (`--asked`, `--confirm purge`) |
 | 3 | `permission_denied`, `untrusted_folder`, `unapproved_hooks`, `no_identity` | the gateway or a policy refused (`details.reason`), the folder is not trusted, Codex has not approved the hooks, or the caller has no AMQ identity |
 | 4 | `not_found` | `details.kind` is agent, session, block, crew, role, message, thread, artifact, topic, hub, project, grant, or log |
-| 5 | `conflict`, `busy`, `cap_reached`, `failed_precondition` | a reused op or event id, a busy agent (`--force` only when you say so), the session's agent cap, or a precondition such as `not_in_rex` |
+| 5 | `conflict`, `busy`, `cap_reached`, `failed_precondition` | a reused op or event id, a busy agent (`--force` per the command's guardrails; `agent retire`, `consult close`, and `hub take` still require your word), the session's agent cap, or a precondition such as `not_in_rex` |
 | 6 | `guard_denied` | a guard refused the caller; `details.reason` is `operator_only`, `execution_fence`, `consult_process`, `user_only`, `personal_role_locked`, `personal_session_pure`, or `epic_session_no_personal` |
 | 7 | `partial_start`, `not_adopted`, `seat_failed`, `partial_failure` | part of a start, or of a batch (`trust grant\|revoke`, `agent collect`), took effect; `data` holds what did, and for a batch `details.failed` names what did not |
 | 130, 143 | `interrupted`, `terminated` | SIGINT or SIGTERM, after cleanup |
@@ -560,17 +560,24 @@ configuration, which the Epic's agents can write: a filter or driver defined
 only in `.git/config` is not run (one in your own `~/.gitconfig` is). The release never fails or undoes the close, and
 the lease holds whatever branch the lead switched to in the slot. A personal agent closes only an Epic linked to its
 Hub or session; another Operator closes any Epic the records know (`--hub DIR`
-narrows it to one Hub's), never a Hub's session. Unless `--force`, it refuses
-one whose agents are still working, waiting on a dialog, report no state, or
-hold unread mail that would wake them (non-urgent `--notify passive` mail, a
-closing status or a `done` reply, never does, and stays unread). Unless
+narrows it to one Hub's), never a Hub's session. Unless `--force`, it refuses one whose agents are still working, waiting on a
+dialog, holding a draft, running leftover commands, reporting no state, or
+holding unread mail that would wake them (non-urgent `--notify passive` mail, a
+closing status or a `done` reply, never does, and stays unread; for `epic close`
+specifically, frozen unread mail in a stopped Epic and unread mail on an idle
+agent whose current turn ended in `TurnError` do not hold the close). Unless
 `--force` it also asks git-slot, before it ends anything, for a dry run of the
 worktree's release, and refuses (exit 5) when git-slot would keep the slot
 (`worktree_dirty`, `worktree_unpushed_commits`, or `worktree_<its code>`) or
 gives no answer (`worktree_unchecked`; it has 2 minutes, and the refusal says
 when they ran out), while the lead can still commit and push; work squash-merged on the last fetched origin counts as delivered.
-Forced, it closes and the slot stays as it is, listed. Nothing closes an Epic on its own, and a session you started
-yourself is yours to close.
+Forced, it closes and the slot stays intact on `epic list` (`--force` never
+discards git data and never bypasses `--hand-back` or grant-revision fences);
+once closing is authorized (`--asked` / standing instruction), Operators and
+Coordinators need no separate user confirmation to add `--force` for stopped,
+wedged (`turn_error`), or superseded Epics after `epic diff` confirms no
+uncommitted user work is abandoned. Nothing closes an Epic on its own, and a
+session you started yourself is yours to close.
 
 Both commands take `--op-id ID` (at most 256 bytes, no control characters),
 which makes a retry safe, from whichever Operator of the same Hub retries it

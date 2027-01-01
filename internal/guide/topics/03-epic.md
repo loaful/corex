@@ -32,16 +32,18 @@ default branch, else HEAD (`worktree_base` says which and why; `worktree`:
 missing `git-slot` use `--cwd` (`no_worktree`). `epic close` parks the slot;
 `corex epic diff <session_id>` shows one not released.
 
-The user's words and the contract are kept read-only (the grant). A lead
-whose start notice says `complete: false` first reads it: `corex epic grant`.
+The grant keeps the user's words and contract read-only; if a start notice says
+`complete: false`, run `corex epic grant` first.
 
-Give each `epic open` and `epic close` its own `--op-id`; a retry reruns it (`replayed: true`).
+Give each open/close its own `--op-id`; retries replay (`replayed: true`).
 
-To close, check the hand-back (`epic show`) and name its seq: a newer one is
-refused (`hand_back_mismatch`). Close as the Hub's standing instruction says,
-or, with none, only on the user's words. `epic close` kills the session, parks its
-agents, and unlinks it; unless the user says `--force`, it refuses while an
-agent works or holds unread mail, or its worktree is dirty or unpushed.
+To close, check `epic show` and pin `--hand-back <seq>` (`hand_back_mismatch` if
+newer). Close per the Hub's standing instruction or the user's words (`--asked`).
+It kills the session, parks agents, and unlinks it; without `--force`, active
+agents, waking mail (except stopped/`turn_error` close overrides), or kept
+worktrees refuse. Once closing is authorized, no separate `--force` approval is
+needed for stopped, wedged, or superseded Epics after `epic diff` (kept slots
+stay on `epic list`; fences hold).
 
 ## Watch and read
 

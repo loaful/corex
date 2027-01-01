@@ -333,3 +333,46 @@ func TestDesignConventionsSeatRetentionAndResumeRules(t *testing.T) {
 		t.Errorf("architect prompt lacks post-handback seat retention rule:\n%s", arch.Text)
 	}
 }
+
+// Operators (personal) and Coordinators may close stopped, wedged (turn_error),
+// or superseded Epics directly (including --force after checking epic diff),
+// stay strictly under the 3,000-byte prompt cap, and preserve user-word gates
+// on hub take --force and epic materialize --replace.
+func TestOperatorAndCoordinatorCloseForcePolicyAndBudget(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	lib := crew.Load("")
+
+	for _, role := range []string{"personal", "coordinator"} {
+		p, ok, err := lib.Role("", role)
+		if err != nil || !ok {
+			t.Fatalf("%s role: ok=%v err=%v", role, ok, err)
+		}
+		if len(p.Text) >= 3000 {
+			t.Errorf("%s prompt is %d bytes, must stay strictly under 3000", role, len(p.Text))
+		}
+		if strings.Contains(p.Text, "If an agent works or holds mail, say which; `--force` only on the user's word.") {
+			t.Errorf("%s prompt still blocks epic close --force behind separate user confirmation:\n%s", role, p.Text)
+		}
+		for _, want := range []string{
+			"Once closing is authorized",
+			"stopped, wedged (`turn_error`), or superseded Epics",
+			"`--force`",
+			"`epic diff`",
+			"kept slots stay on `epic list`",
+		} {
+			if !strings.Contains(p.Text, want) {
+				t.Errorf("%s prompt lacks %q:\n%s", role, want, p.Text)
+			}
+		}
+	}
+
+	personal, _, _ := lib.Role("", "personal")
+	for _, want := range []string{
+		"`hub take` lists waiting Epics with no live owner; `hub take <session_id>` takes one, with its report and contract; `--force` (a live owner's) only on the user's word.",
+		"(`--replace` only on the user's word)",
+	} {
+		if !strings.Contains(personal.Text, want) {
+			t.Errorf("personal prompt lost preserved user-word gate %q:\n%s", want, personal.Text)
+		}
+	}
+}
