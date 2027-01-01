@@ -75,7 +75,7 @@ var codes = []Info{
 	{NoIdentity, 3, false, "the caller has no live AMQ identity in this pane"},
 	{NotFound, 4, false, "the named item does not exist; details.kind is agent, session, block, crew, role, message, thread, artifact, topic, hub, grant, or log"},
 	{Conflict, 5, false, "an id reused for another request, or a target in a state that forbids the change"},
-	{Busy, 5, true, "an agent is not at rest or holds unread mail; wait, or (only when the user says so) force"},
+	{Busy, 5, true, "an agent is not at rest or holds waking unread mail; wait, or use --force per the command's guardrails"},
 	{CapReached, 5, false, "a per-session cap (agents, attention flags) is reached; details.reason names it"},
 	{FailedPrecondition, 5, false, "a precondition does not hold (details.reason, such as not_in_rex)"},
 	{GuardDenied, 6, false, "a guard refused the caller; details.reason is operator_only, delegated, consult_process, personal_role_locked, personal_session_pure, or epic_session_no_personal"},

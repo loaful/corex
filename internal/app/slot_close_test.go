@@ -389,7 +389,7 @@ func TestACloseChecksItsWorktreeBeforeItEndsTheEpic(t *testing.T) {
 				_, _, err := closeWith(t, e, r)
 				f, ok := fault.As(err)
 				if !ok || f.Code != fault.Conflict || !hasReason(err, c.reason) || f.Retryable() != c.retryable || !errors.Is(err, ErrRefused) ||
-					f.Details["path"] != held.Path || !strings.Contains(f.Hint, "--force") {
+					f.Details["path"] != held.Path || !strings.Contains(f.Hint, "--force") || !strings.Contains(f.Hint, "epic diff") || strings.Contains(f.Hint, "only when the user says") {
 					t.Fatalf("the close (dry run %v): %+v", dry, f)
 				}
 			}

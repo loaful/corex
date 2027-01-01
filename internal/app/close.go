@@ -443,7 +443,7 @@ func (c slotCheck) refusal(session string) error {
 	if c.asked && !c.blocks() {
 		return nil
 	}
-	const force = "--force (with an --op-id of its own, if the close has one already) closes it anyway and leaves the worktree as it is, listed on epic list; use it only when the user says to"
+	const force = "--force (with an --op-id of its own, if the close has one already) closes it anyway and leaves the worktree intact on epic list; check epic diff first to ensure no uncommitted user work is abandoned"
 	if !c.asked || c.release.Reason == slotNoAnswer {
 		why := "the Epic's records changed while it was checked"
 		if c.asked {
@@ -700,9 +700,9 @@ func (e Env) closeEpic(ctx context.Context, p closePlan, settle *closeSettle) (C
 		if busy, err := e.unsettled(ctx, on, epic); err != nil {
 			return res, err
 		} else if len(busy) > 0 {
-			return res, fault.New(fault.Busy, "not every agent of the Epic is at rest (%s); ask the user again", strings.Join(busy, "; ")).
+			return res, fault.New(fault.Busy, "not every agent of the Epic is at rest (%s)", strings.Join(busy, "; ")).
 				WithCause(ErrRefused).With("reason", "not_at_rest").With("busy", busy).
-				WithHint("--force closes it anyway; use it only when the user says to close it while its agents work").
+				WithHint("wait for active agents to finish, or use --force for stopped, wedged, or superseded Epics after checking epic diff (the worktree stays intact on epic list)").
 				WithNext("corex epic close " + r.Session + " --asked \"<the user's words>\" --force")
 		}
 		_, fenced, err := e.Store.ClosingOf(epic.SessionID)
@@ -1251,6 +1251,9 @@ func (e Env) unrestIn(ctx context.Context, on Terminal, rec *agent, block, name 
 // mail that would wake it, and is "" for none (or no rec). Non-urgent
 // passive mail (a closing status, a done reply) never wakes an idle agent
 // (wakes), so it leaves the agent at rest: it stays unread for a resume.
+// Unread mail in a stopped Epic (where doorbells are deferred,
+// CodeEpicStopped) or for an idle agent halted on a current-turn TurnError
+// cannot wake or be drained, so it also leaves the agent at rest.
 // A message whose header cannot be read counts as waking.
 func (e Env) unreadUnrest(rec *agent, name string) (string, error) {
 	if rec == nil {
@@ -1271,10 +1274,20 @@ func (e Env) unreadUnrest(rec *agent, name string) (string, error) {
 			waking++
 		}
 	}
-	if waking > 0 {
-		return fmt.Sprintf("%s: %d unread message(s)", name, waking), nil
+	if waking == 0 {
+		return "", nil
 	}
-	return "", nil
+	if stopped, err := e.stopped(*rec); err != nil {
+		return "", err
+	} else if stopped {
+		return "", nil
+	}
+	if te, ok, err := e.Store.TurnError(rec.Handle); err != nil {
+		return "", err
+	} else if ok && te.By == turnKey(*rec) {
+		return "", nil
+	}
+	return fmt.Sprintf("%s: %d unread message(s)", name, waking), nil
 }
 
 // parkClosed parks each live agent recorded in epic, the caller holding the

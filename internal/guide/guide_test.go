@@ -130,3 +130,39 @@ func TestMailTopicReplyNotifyRules(t *testing.T) {
 		}
 	}
 }
+
+// The epic topic documents frozen stopped/turn_error mail in epic close and
+// Operator --force after epic diff, stays within MaxTopic, and keeps
+// user-word --force gates on hub take and agent retire.
+func TestEpicAndSessionTopicsCloseForceAndPreservedGates(t *testing.T) {
+	epic, ok := guide.Find("epic")
+	if !ok {
+		t.Fatal("missing epic topic")
+	}
+	if epic.Size > guide.MaxTopic {
+		t.Errorf("epic topic is %d bytes, over MaxTopic (%d)", epic.Size, guide.MaxTopic)
+	}
+	flatEpic := strings.Join(strings.Fields(epic.Markdown), " ")
+	if strings.Contains(flatEpic, "unless the user says `--force`, it refuses while an agent works or holds unread mail") {
+		t.Error("epic topic still restricts epic close --force to user-only wording")
+	}
+	for _, want := range []string{
+		"stopped, wedged (`turn_error`), or superseded",
+		"not frozen stopped/`turn_error` mail",
+		"Operators may pass `--force` after `epic diff` (kept slots stay on `epic list`; fences hold)",
+		"a live owner's needs `--force`, only on the user's word",
+	} {
+		if !strings.Contains(flatEpic, want) {
+			t.Errorf("epic topic lacks %q", want)
+		}
+	}
+
+	session, ok := guide.Find("session")
+	if !ok {
+		t.Fatal("missing session topic")
+	}
+	flatSession := strings.Join(strings.Fields(session.Markdown), " ")
+	if !strings.Contains(flatSession, "unless the user says `--force`. It never retires a personal agent") {
+		t.Error("session topic lost user-word --force gate on agent retire")
+	}
+}
