@@ -29,7 +29,7 @@ func TestConsultBootstrapFence(t *testing.T) {
 	}
 	fence := filepath.Join(scratch, "fence")
 	bin := filepath.Join(scratch, "adapter")
-	build := exec.Command("go", "build", "-ldflags", "-X github.com/loaful/corex/internal/app.FenceRoot="+fence, "-o", bin, ".")
+	build := exec.Command("go", "build", "-ldflags", fenceFlagAt(fence), "-o", bin, ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}

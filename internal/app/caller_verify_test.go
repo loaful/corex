@@ -45,48 +45,75 @@ func TestCallerVerifyLauncherHostedAndNestedConsistency(t *testing.T) {
 		return e, hub
 	}
 
-	t.Run("launcher-hosted codex accepted across Caller, RecordAttention, and recordGuardDenied", func(t *testing.T) {
-		launcherAnc := []proc{
-			{PID: fakePID + 9001, Name: "corex"},
-			{PID: fakePID + 9000, Name: "zsh"},
-			{PID: fakePID + 8500, Name: "codex"},
-			{PID: leadPID, Name: "node", Args: []string{"node", "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js"}},
-		}
-		e, hub := setupCodexLead(t, launcherAnc)
+	for _, lc := range []struct {
+		name      string
+		ancestors []proc
+	}{
+		{
+			name: "launcher-hosted codex accepted across Caller, RecordAttention, and recordGuardDenied",
+			ancestors: []proc{
+				{PID: fakePID + 9001, Name: "corex"},
+				{PID: fakePID + 9000, Name: "zsh"},
+				{PID: fakePID + 8500, Name: "codex"},
+				{PID: leadPID, Name: "node", Args: []string{"node", "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js"}},
+			},
+		},
+		{
+			name: "linux launcher-hosted native codex with verified exe accepted",
+			ancestors: []proc{
+				{PID: fakePID + 9001, Name: "corex"},
+				{PID: fakePID + 9000, Name: "zsh"},
+				{PID: fakePID + 8500, Name: "codex", Exe: "/usr/local/lib/node_modules/@openai/codex/vendor/aarch64-unknown-linux-musl/codex/codex", Args: []string{"/usr/local/lib/node_modules/@openai/codex/vendor/aarch64-unknown-linux-musl/codex/codex"}},
+				{PID: leadPID, Name: "MainThread", Exe: "/usr/bin/node", Args: []string{"/usr/bin/node", "/usr/local/lib/node_modules/@openai/codex/bin/codex.js"}},
+			},
+		},
+		{
+			name: "linux launcher-hosted native codex with deleted exe suffix accepted",
+			ancestors: []proc{
+				{PID: fakePID + 9001, Name: "corex"},
+				{PID: fakePID + 9000, Name: "zsh"},
+				{PID: fakePID + 8500, Name: "codex", Exe: "/usr/local/lib/node_modules/@openai/codex/vendor/aarch64-unknown-linux-musl/codex/codex (deleted)", Args: []string{"/usr/local/lib/node_modules/@openai/codex/vendor/aarch64-unknown-linux-musl/codex/codex"}},
+				{PID: leadPID, Name: "MainThread", Exe: "/usr/bin/node (deleted)", Args: []string{"/usr/bin/node", "/usr/local/lib/node_modules/@openai/codex/bin/codex.js"}},
+			},
+		},
+	} {
+		t.Run(lc.name, func(t *testing.T) {
+			e, hub := setupCodexLead(t, lc.ancestors)
 
-		for _, tc := range []struct {
-			name string
-			env  func(string) string
-		}{
-			{"REX_BLOCK", envOf("REX_BLOCK", "block:codex-lead")},
-			{"session-var", envOf("CODEX_THREAD_ID", "s-codex-lead")},
-		} {
-			loc, err := e.Caller(ctx, tc.env)
-			if err != nil || loc.Block != "block:codex-lead" {
-				t.Fatalf("Caller(%s, launcher-hosted codex) = %+v, %v; want block:codex-lead", tc.name, loc, err)
+			for _, tc := range []struct {
+				name string
+				env  func(string) string
+			}{
+				{"REX_BLOCK", envOf("REX_BLOCK", "block:codex-lead")},
+				{"session-var", envOf("CODEX_THREAD_ID", "s-codex-lead")},
+			} {
+				loc, err := e.Caller(ctx, tc.env)
+				if err != nil || loc.Block != "block:codex-lead" {
+					t.Fatalf("Caller(%s, launcher-hosted codex) = %+v, %v; want block:codex-lead", tc.name, loc, err)
+				}
 			}
-		}
-		res, err := e.RecordAttention(ctx, envOf("CODEX_THREAD_ID", "s-codex-lead"), AttentionRequest{Reason: AttentionReasonBlocked})
-		if err != nil || !res.Added || res.By != "codex-05" {
-			t.Fatalf("RecordAttention(launcher-hosted codex) = %+v, %v; want added by codex-05", res, err)
-		}
-		for _, tc := range []struct {
-			name string
-			env  func(string) string
-			cmd  string
-		}{
-			{"session-var", envOf("CODEX_THREAD_ID", "s-codex-lead"), "epic amend"},
-			{"env -i ancestry", envOf(), "trust grant"},
-		} {
-			got := e.recordGuardDenied(ctx, tc.cmd, false, tc.env, baseErr)
-			if !strings.Contains(got.Hint, "corex epic attention") {
-				t.Fatalf("recordGuardDenied(%s, launcher-hosted codex) hint = %q; want lead attention hint", tc.name, got.Hint)
+			res, err := e.RecordAttention(ctx, envOf("CODEX_THREAD_ID", "s-codex-lead"), AttentionRequest{Reason: AttentionReasonBlocked})
+			if err != nil || !res.Added || res.By != "codex-05" {
+				t.Fatalf("RecordAttention(launcher-hosted codex) = %+v, %v; want added by codex-05", res, err)
 			}
-		}
-		if rows, _ := attentionRows(t, e, hub); len(rows) != 3 {
-			t.Fatalf("expected 1 manual flare + 2 guard_denied rows, got %d: %+v", len(rows), rows)
-		}
-	})
+			for _, tc := range []struct {
+				name string
+				env  func(string) string
+				cmd  string
+			}{
+				{"session-var", envOf("CODEX_THREAD_ID", "s-codex-lead"), "epic amend"},
+				{"env -i ancestry", envOf(), "trust grant"},
+			} {
+				got := e.recordGuardDenied(ctx, tc.cmd, false, tc.env, baseErr)
+				if !strings.Contains(got.Hint, "corex epic attention") {
+					t.Fatalf("recordGuardDenied(%s, launcher-hosted codex) hint = %q; want lead attention hint", tc.name, got.Hint)
+				}
+			}
+			if rows, _ := attentionRows(t, e, hub); len(rows) != 3 {
+				t.Fatalf("expected 1 manual flare + 2 guard_denied rows, got %d: %+v", len(rows), rows)
+			}
+		})
+	}
 
 	nestedCases := []struct {
 		name      string
@@ -127,6 +154,54 @@ func TestCallerVerifyLauncherHostedAndNestedConsistency(t *testing.T) {
 				{PID: fakePID + 9001, Name: "corex"},
 				{PID: fakePID + 8600, Name: "node", Args: []string{"node", "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js"}},
 				{PID: leadPID, Name: "node", Args: []string{"node", "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js"}},
+			},
+		},
+		{
+			name: "macos titled node child below node-hosted codex without shell",
+			ancestors: []proc{
+				{PID: fakePID + 9001, Name: "corex"},
+				{PID: fakePID + 8600, Name: "node", Args: []string{"codex", "", ""}},
+				{PID: leadPID, Name: "node", Args: []string{"node", "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js"}},
+			},
+		},
+		{
+			name: "linux titled node child (comm=codex, exe=node) below node-hosted codex without shell",
+			ancestors: []proc{
+				{PID: fakePID + 9001, Name: "corex"},
+				{PID: fakePID + 8600, Name: "codex", Exe: "/usr/bin/node", Args: []string{"codex"}},
+				{PID: leadPID, Name: "MainThread", Exe: "/usr/bin/node", Args: []string{"/usr/bin/node", "/usr/local/lib/node_modules/@openai/codex/bin/codex.js"}},
+			},
+		},
+		{
+			name: "linux MainThread titled child below node-hosted codex without shell",
+			ancestors: []proc{
+				{PID: fakePID + 9001, Name: "corex"},
+				{PID: fakePID + 8600, Name: "MainThread", Args: []string{"codex"}},
+				{PID: leadPID, Name: "MainThread", Exe: "/usr/bin/node", Args: []string{"/usr/bin/node", "/usr/local/lib/node_modules/@openai/codex/bin/codex.js"}},
+			},
+		},
+		{
+			name: "linux titled child with unverified exe (Args present, Exe empty) below node-hosted codex",
+			ancestors: []proc{
+				{PID: fakePID + 9001, Name: "corex"},
+				{PID: fakePID + 8600, Name: "codex", Args: []string{"codex"}},
+				{PID: leadPID, Name: "node", Args: []string{"node", "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js"}},
+			},
+		},
+		{
+			name: "linux child with unreadable exe fails closed below node-hosted codex",
+			ancestors: []proc{
+				{PID: fakePID + 9001, Name: "corex"},
+				{PID: fakePID + 8600, Name: "codex", ExeUnreadable: true, Args: []string{"codex"}},
+				{PID: leadPID, Name: "MainThread", Exe: "/usr/bin/node", Args: []string{"/usr/bin/node", "/usr/local/lib/node_modules/@openai/codex/bin/codex.js"}},
+			},
+		},
+		{
+			name: "linux non-codex binary spoofing comm and argv[0] fails closed below node-hosted codex",
+			ancestors: []proc{
+				{PID: fakePID + 9001, Name: "corex"},
+				{PID: fakePID + 8600, Name: "codex", Exe: "/usr/bin/python3", Args: []string{"codex"}},
+				{PID: leadPID, Name: "MainThread", Exe: "/usr/bin/node", Args: []string{"/usr/bin/node", "/usr/local/lib/node_modules/@openai/codex/bin/codex.js"}},
 			},
 		},
 	}

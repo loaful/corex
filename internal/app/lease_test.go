@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -240,6 +241,54 @@ func TestProcessAncestorsAreNamed(t *testing.T) {
 	self := filepath.Base(os.Args[0])
 	if a[0].Name == "" || !strings.HasPrefix(self, a[0].Name) {
 		t.Errorf("this process is named %q, want a prefix of %q", a[0].Name, self)
+	}
+}
+
+func TestAncestryStopPIDBoundsWalk(t *testing.T) {
+	orig := AncestryStopPID
+	t.Cleanup(func() { AncestryStopPID = orig })
+
+	AncestryStopPID = strconv.Itoa(os.Getpid())
+	a, err := processAncestors()
+	if err != nil {
+		t.Fatalf("stop at self: %v", err)
+	}
+	if len(a) != 1 || a[0].PID != os.Getpid() {
+		t.Fatalf("stop at self = %+v, want only pid %d", a, os.Getpid())
+	}
+
+	AncestryStopPID = strconv.Itoa(os.Getppid())
+	a, err = processAncestors()
+	if err != nil {
+		t.Fatalf("stop at parent: %v", err)
+	}
+	if os.Getppid() > 1 {
+		if len(a) != 2 || a[0].PID != os.Getpid() || a[1].PID != os.Getppid() {
+			t.Fatalf("stop at parent = %+v, want [%d, %d]", a, os.Getpid(), os.Getppid())
+		}
+	} else {
+		// The walker stops before PID 1, so under container init only self is returned.
+		if len(a) != 1 || a[0].PID != os.Getpid() {
+			t.Fatalf("stop at pid 1 parent = %+v, want [%d]", a, os.Getpid())
+		}
+	}
+
+	// PID 1 is excluded by the walker itself; stopping at 1 still succeeds with
+	// all ancestors above PID 1 (and never includes PID 1).
+	AncestryStopPID = "1"
+	a, err = processAncestors()
+	if err != nil {
+		t.Fatalf("stop at pid 1: %v", err)
+	}
+	if len(a) == 0 || a[0].PID != os.Getpid() || a[len(a)-1].PID <= 1 {
+		t.Fatalf("stop at pid 1 = %+v, want non-empty ancestry above pid 1", a)
+	}
+
+	for _, bad := range []string{"0", "-1", "not-a-pid"} {
+		AncestryStopPID = bad
+		if _, err := processAncestors(); err == nil {
+			t.Errorf("AncestryStopPID=%q: expected error, got nil", bad)
+		}
 	}
 }
 

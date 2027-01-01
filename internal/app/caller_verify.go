@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
@@ -259,11 +260,10 @@ func nestedHarness(ancestors []proc, rec agent) (proc, core.Kind, bool) {
 		if !ok {
 			continue
 		}
-		_, nestedIsRuntime := runtimeProcName(ancestors[i])
 		launcher := kind == rec.Kind &&
 			rec.Kind != core.Agy &&
 			recIsRuntime &&
-			!nestedIsRuntime &&
+			isNativeLauncherChild(ancestors[i], kind) &&
 			!slices.ContainsFunc(ancestors[i+1:idx], func(p proc) bool {
 				return isShell(p.Name) || harnessProcess(p)
 			})
@@ -272,4 +272,32 @@ func nestedHarness(ancestors []proc, rec agent) (proc, core.Kind, bool) {
 		}
 	}
 	return proc{}, "", false
+}
+
+// isNativeLauncherChild reports whether p is positively a native binary of
+// kind launched directly by a script-runtime parent (for example npm's
+// `node .../codex.js` exec'ing the native `codex` binary). A script runtime
+// whose comm or argv[0] was overwritten via process.title (such as Linux Node
+// setting comm="codex" and argv=["codex"] with /proc/<pid>/exe -> node) is
+// rejected. When argv was collected (Linux /proc/<pid>/cmdline) or executable
+// inspection failed, require positive non-runtime executable evidence matching
+// kind rather than trusting comm/argv[0] alone.
+func isNativeLauncherChild(p proc, kind core.Kind) bool {
+	if p.ExeUnreadable {
+		return false
+	}
+	if _, isRuntime := runtimeProcName(p); isRuntime {
+		return false
+	}
+	if strings.TrimPrefix(p.Name, "-") != string(kind) {
+		return false
+	}
+	if p.Exe != "" {
+		return procExeBase(p.Exe) == string(kind)
+	}
+	// macOS collects Args only for runtime processes (where runtimeProcName
+	// is true above); a native binary there has Args == nil and immutable
+	// P_comm. If Args is populated without Exe, we lack positive native
+	// executable evidence.
+	return len(p.Args) == 0
 }

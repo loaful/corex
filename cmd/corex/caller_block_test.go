@@ -28,7 +28,7 @@ func TestRexBlockFallbackRefusesAnotherAgentsPane(t *testing.T) {
 	s := store.Store{P: store.Paths{Home: os.Getenv("COREX_HOME")}}
 	for _, a := range []testAgent{
 		{Handle: "claude-09", Kind: core.Claude, Role: core.PersonalRole, Server: srv, BlockID: "block:personal", SessionID: "session:hub", WindowID: "window:1", AgentPID: sleeper.Process.Pid, AgentSessionID: "personal-1"},
-		{Handle: "codex-02", Kind: core.Codex, Role: "implementer", Server: srv, BlockID: "block:worker", SessionID: "session:epic", WindowID: "window:2", AgentPID: os.Getppid(), AgentSessionID: "worker-1"},
+		{Handle: "codex-02", Kind: core.Codex, Role: "implementer", Server: srv, BlockID: "block:worker", SessionID: "session:epic", WindowID: "window:2", AgentPID: os.Getpid(), AgentSessionID: "worker-1"},
 	} {
 		if err := putAgent(s, a); err != nil {
 			t.Fatal(err)
