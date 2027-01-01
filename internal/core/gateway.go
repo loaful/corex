@@ -80,12 +80,21 @@ type Link struct {
 	Personal          SessionKey `json:"personal"`
 	Project           string     `json:"desk,omitempty"`
 	PreferredPersonal Handle     `json:"preferred_personal,omitempty"`
-	Epic              SessionKey `json:"epic"`
-	CreatedBy         Handle     `json:"created_by,omitempty"`
-	CreatedAt         time.Time  `json:"created_at,omitzero"`
+	// Seat is the seat that owns the Epic in this Hub, when one is not the
+	// PreferredPersonal's pane agent: channel:<id> for a registered endpoint
+	// (which has no handle), pane:<handle> beside it when a record names
+	// both. Empty for a link an earlier version wrote.
+	Seat      Seat       `json:"seat,omitempty"`
+	Epic      SessionKey `json:"epic"`
+	CreatedBy Handle     `json:"created_by,omitempty"`
+	CreatedAt time.Time  `json:"created_at,omitzero"`
 	// OwnedAt is when the owner took the Epic over; zero for the one that
 	// made the link.
 	OwnedAt time.Time `json:"owned_at,omitzero"`
+	// OwnerRev counts the changes of owner this link recorded: each transfer
+	// of the Epic is a note of its own, and the recovery of one transfer's
+	// note is the same note.
+	OwnerRev int64 `json:"owner_rev,omitempty"`
 	// Unknown is what a later corex wrote here (internal/store/unknown.go).
 	Unknown jsontext.Value `json:",embed"`
 }

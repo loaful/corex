@@ -330,28 +330,12 @@ func TestTakeRolePersonalEnforcesConfiguredHubAndAttended(t *testing.T) {
 		}
 	})
 
-	t.Run("delegated or launched agent inside configured hub is refused", func(t *testing.T) {
+	t.Run("launched agent inside configured hub is refused", func(t *testing.T) {
 		for _, tc := range []struct {
 			name       string
 			seed       func(hubDir string) seed
-			delegated  bool
 			wantReason string
 		}{
-			{
-				name: "recorded delegated",
-				seed: func(hubDir string) seed {
-					return seed{Handle: "pi-01", Kind: core.Pi, BlockID: "block:a", WindowID: "window:1", SessionID: "session:s", Cwd: hubDir, Delegated: true, AgentPID: os.Getpid()}
-				},
-				wantReason: GuardDelegated,
-			},
-			{
-				name: "env delegated marker",
-				seed: func(hubDir string) seed {
-					return seed{Handle: "pi-01", Kind: core.Pi, BlockID: "block:a", WindowID: "window:1", SessionID: "session:s", Cwd: hubDir, AgentPID: os.Getpid()}
-				},
-				delegated:  true,
-				wantReason: GuardDelegated,
-			},
 			{
 				name: "summoned child agent",
 				seed: func(hubDir string) seed {
@@ -370,12 +354,6 @@ func TestTakeRolePersonalEnforcesConfiguredHubAndAttended(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				e, _, hubDir, _, xdg := mkWorld(t)
 				writeHubConfig(t, e, xdg, hubDir)
-				e.Getenv = func(k string) string {
-					if k == LaneEnv && tc.delegated {
-						return "1"
-					}
-					return ""
-				}
 				put(t, e, tc.seed(hubDir))
 				_, err := e.Join(ctx, Location{Block: "block:a"}, "", core.PersonalRole)
 				code, reason := guardReason(err)

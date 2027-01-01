@@ -105,10 +105,10 @@ func (e Env) refuseCoordinatedEpic(op Operator, session string) error {
 // refuseTake is refuseCoordinated for the take of an Epic of d by me. On the
 // user's words an agent of no project takes it all the same; the holder of
 // another project never does, since the Epic would change projects.
-func (e Env) refuseTake(me agent, d core.Project, r TakeRequest) error {
-	err := e.refuseCoordinated(Operator{Agent: &me}, d)
+func (e Env) refuseTake(op Operator, d core.Project, r TakeRequest) error {
+	err := e.refuseCoordinated(op, d)
 	f, ok := fault.As(err)
-	if !ok || f.Details["reason"] != reasonCoordinated || !me.Project.IsZero() {
+	if !ok || f.Details["reason"] != reasonCoordinated || op.Agent != nil && !op.Agent.Project.IsZero() {
 		return err
 	}
 	if r.Force && strings.TrimSpace(r.Asked) != "" {

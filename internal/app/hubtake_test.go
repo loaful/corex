@@ -120,10 +120,12 @@ func (cannotSay) Foreground(context.Context, string) (rex.Process, bool, error) 
 	return rex.Process{}, false, rex.ErrUnreachable
 }
 
-// Its owner gone, an Epic that waits is listed, its notice and a starting
-// personal agent's say it can be taken, and the one that takes it gets the
+// Its owner gone, an Epic that waits is listed, and a starting personal
+// agent's notice says it can be taken, and the one that takes it gets the
 // latest report, the contract, and what is open. From then on it is the one
-// rung, a third agent is refused naming it, and nothing lists the Epic.
+// rung, a third agent is refused naming it, and nothing lists the Epic. What
+// waits is shown nothing on the desktop: it is the human queue's (the
+// delivery slot).
 func TestAnEpicWhoseOwnerLeftIsTakenOver(t *testing.T) {
 	e, key, hub, contract := takeWorld(t)
 	ctx := context.Background()
@@ -135,8 +137,11 @@ func TestAnEpicWhoseOwnerLeftIsTakenOver(t *testing.T) {
 	leave(t, e, "claude-09")
 	handBackNow(t, e, "PR #9")
 	// Both: the first rang claude-09, which left it unread.
-	if len(*shown) != 2 || !strings.Contains((*shown)[0], "Any agent in that directory can take it over.") || !strings.Contains((*shown)[1], "Any agent in that directory can take it over.") {
-		t.Fatalf("shown %q", *shown)
+	if len(*shown) != 0 {
+		t.Fatalf("shown %q; want nothing", *shown)
+	}
+	if got := unownedOf(t, e, hub); len(got) != 1 || got[0].LastOwner != "claude-09" || len(got[0].Waits) != 1 {
+		t.Fatalf("listed %+v, want the Epic with its latest report", got)
 	}
 	hubKey := core.NewHubKey(fakeServer, hub)
 	ask, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: key.SessionID, HubKey: hubKey, Kind: store.InboxAttention, Subject: attentionQuestion,
@@ -193,8 +198,11 @@ func TestAnEpicWhoseOwnerLeftIsTakenOver(t *testing.T) {
 	if got := hubRings(t, e, "claude-05"); got != before+1 || hubRings(t, e, "claude-07") != 0 || hubRings(t, e, "claude-09") != 1 {
 		t.Errorf("rings: claude-05 %d after %d, claude-07 %d, claude-09 %d", got, before, hubRings(t, e, "claude-07"), hubRings(t, e, "claude-09"))
 	}
-	if len(*shown) != 3 { // the amendment, before the take; the question was kept without its ring
-		t.Errorf("shown %q", *shown)
+	if len(*shown) != 0 {
+		t.Errorf("shown %q; want nothing", *shown)
+	}
+	if waits, err := e.Store.HubWaits(hubKey); err != nil || len(waits) != 0 {
+		t.Errorf("still waiting after the take: %v %v", waits, err)
 	}
 	// A later write of the lifecycle keeps who owns the Epic, and since when.
 	if lc, _, err := e.Store.EpicLifecycle(key.SessionID); err != nil || lc.PersonalHandle != "claude-05" || lc.OwnedAt.IsZero() || len(lc.HandBacks) != 3 {

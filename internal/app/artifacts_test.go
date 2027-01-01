@@ -493,14 +493,17 @@ func TestEpicGrantChecksTheContract(t *testing.T) {
 	if g, err := e.ReadGrantAsOperator(outsideRex, "session:d"); err != nil || !g.ContractSHA256OK || g.Asked != "design it" {
 		t.Fatalf("the user: %+v %v", g, err)
 	}
-	delegated := func(k string) string { return map[string]string{"ME_LANE": "delegated"}[k] }
-	if g, err := e.ReadGrantAsOperator(delegated, "session:d"); operatorReason(err) != GuardDelegated {
-		t.Errorf("a run in the delegated lane read the grant: %+v %v", g, err)
+	// A shell with nothing above it is the user's.
+	plain := func(string) string { return "" }
+	if g, err := e.ReadGrantAsOperator(plain, "session:d"); err != nil || g.Asked != "design it" {
+		t.Errorf("a shell read the grant: %+v %v", g, err)
 	}
-	if _, err := e.ReadGrantAsOperator(func(k string) string {
-		return map[string]string{"ME_LANE": "delegated", "CLAUDE_CODE_SESSION_ID": "headless"}[k]
-	}, "session:d"); operatorReason(err) != GuardDelegated {
-		t.Errorf("a delegated harness session read the grant as the user: %v", err)
+	// A harness session no hook adopted reads its Epic's grant: a
+	// coordination read, which the allowlist keeps for it.
+	if g, err := e.ReadGrantAsOperator(func(k string) string {
+		return map[string]string{"CLAUDE_CODE_SESSION_ID": "headless"}[k]
+	}, "session:d"); err != nil || g.Asked != "design it" {
+		t.Errorf("an unadopted harness session read the grant: %+v %v", g, err)
 	}
 	if err := os.WriteFile(contract, []byte("GOAL: something wider\n"), 0o600); err != nil {
 		t.Fatal(err)

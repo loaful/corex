@@ -290,6 +290,9 @@ func (e Env) reviver(getenv func(string) string, session string) (op Operator, b
 	if id.HubDir, err = e.epicHubDir(session); err != nil {
 		return op, agent{}, "", err
 	}
+	if err := e.authorizeEpic(op, CapEpicClose, session); err != nil {
+		return op, agent{}, "", err
+	}
 	if !op.Personal() {
 		return op, agent{}, requestHash(id), nil
 	}
@@ -656,11 +659,12 @@ func (e Env) planReviveAgent(ctx context.Context, key core.SessionKey, s Session
 	if refusal, err := e.preflight(ctx, p.Cwd, rec.Kind); err != nil || refusal != "" {
 		return refusal, err
 	}
-	cmd, ok := reviveCommand(rec, launch, e.revivePrompt(rec, by, stop), launchDelegated(rec.Role), func(argv []string) []string { return e.trustGate().Args(p.Cwd, argv) })
+	cmd, ok := reviveCommand(rec, launch, e.revivePrompt(rec, by, stop), func(argv []string) []string { return e.trustGate().Args(p.Cwd, argv) })
 	if !ok {
 		return fmt.Sprintf("%s (%s) cannot be resumed from outside", rec.Handle, rec.Kind), nil
 	}
 	p.cmd = append([]string{cmd[0], RevivedEnv + "=1"}, cmd[1:]...)
+	p.cmd = e.fenceLaunch(FenceRevive, string(rec.Handle), p.cmd)
 	if _, here := s.windowOf[rec.BlockID]; !here || rec.BlockID == "" {
 		if !required {
 			return fmt.Sprintf("%s's block %s is no longer in the session", rec.Handle, rec.BlockID), nil
@@ -678,20 +682,15 @@ func (e Env) planReviveAgent(ctx context.Context, key core.SessionKey, s Session
 // reviveCommand is the command that resumes rec's conversation with prompt
 // as its first turn: its harness's resume command with the session trust
 // trust gives the bare argv (agy --settings, pi --approve, which name the
-// program first: trust.Gate.Args, as launch applies it), the model and
-// effort of l, carrying them to its adoption
-// (withLaunchEnv), and ME_LANE=delegated when it is delegated. false for
-// a harness the adapter cannot resume from outside.
-func reviveCommand(rec agent, l core.Launch, prompt string, delegated bool, trust func([]string) []string) ([]string, bool) {
+// program first: trust.Gate.Args, as launch applies it), and the model and
+// effort of l, carrying them to its adoption (withLaunchEnv). false for a
+// harness the adapter cannot resume from outside.
+func reviveCommand(rec agent, l core.Launch, prompt string, trust func([]string) []string) ([]string, bool) {
 	cmd, ok := resumeCommand(rec.Kind, rec.Session(), prompt)
 	if !ok {
 		return nil, false
 	}
-	cmd = withLaunchEnv(l, trust(l.Args(rec.Kind, cmd)))
-	if delegated {
-		cmd = withLaneEnv(cmd)
-	}
-	return cmd, true
+	return withLaunchEnv(l, trust(l.Args(rec.Kind, cmd))), true
 }
 
 // RevivedEnv marks, for its hooks, a process a revive started: its first turn

@@ -338,7 +338,7 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 		}
 		if f, _, ferr := e.sessionFacts(core.SessionKey{Server: p.server, SessionID: p.blk.SessionID}, recs, self); ferr == nil {
 			if _, inHub, herr := e.hubOf(p.server, probeCwd); herr == nil {
-				need := contestedStandings(f, probeRole, in.SummonToken != "", in.Delegated, inHub, isConsult)
+				need := contestedStandings(f, probeRole, in.SummonToken != "", in.Launch != nil, inHub, isConsult)
 				p.probedSession, p.probedStandings = p.blk.SessionID, need
 				if need != 0 {
 					for _, r := range recs {
@@ -541,7 +541,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	}
 	now := e.Now().UTC()
 	if admits {
-		role, hubKey, c.reaped, err = e.admitWithGhostReap(recs, p, server, blk.SessionID, handle, own, hasOwn, role, cwd, summoned || in.SummonToken != "", in.Delegated, isConsult, now)
+		role, hubKey, c.reaped, err = e.admitWithGhostReap(recs, p, server, blk.SessionID, handle, own, hasOwn, role, cwd, summoned || in.SummonToken != "", in.Launch != nil, isConsult, now)
 		if err != nil {
 			return c, err
 		}
@@ -632,9 +632,6 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	// repeated hook of one launched before this version, keeps its own.
 	if in.Launch != nil {
 		id.Launched, id.Model, id.Effort = true, in.Launch.Model, in.Launch.Effort
-	}
-	if id.Delegated, err = e.adoptDelegated(id.Role, blk.SessionID, in, hasOwn && own.Delegated); err != nil {
-		return c, err
 	}
 	if summoned && !again {
 		id.Parent, id.Depth, id.SummonedFor = sm.Parent, sm.Depth, sm.For
@@ -1453,25 +1450,18 @@ func (e Env) Exports(loc Location) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	lane := ""
-	if se.Lane == LaneDelegated {
-		lane = " " + LaneEnv + "=" + LaneDelegated
-	}
-	return fmt.Sprintf("export AM_ROOT=%s AM_ME=%s%s\n", shellQuote(se.AMRoot), shellQuote(se.AMMe), lane), nil
+	return fmt.Sprintf("export AM_ROOT=%s AM_ME=%s\n", shellQuote(se.AMRoot), shellQuote(se.AMMe)), nil
 }
 
 // ShellEnv is the AMQ identity an agent's shell takes: its amq root and
-// handle, its role, and its lane (laneOf).
+// handle, and its role.
 type ShellEnv struct {
 	AMRoot string `json:"AM_ROOT"`
 	AMMe   string `json:"AM_ME"`
 	Role   string `json:"role"`
-	Lane   string `json:"lane"`
 }
 
-// ShellEnvOf is the shell identity of the live agent in loc. Its lane reads
-// the record and, for an agent of no role, this command's environment
-// (e.Getenv): a hook that asks passes its own.
+// ShellEnvOf is the shell identity of the live agent in loc.
 func (e Env) ShellEnvOf(loc Location) (ShellEnv, error) {
 	rec, ok, err := e.agentIn(loc)
 	if err != nil {
@@ -1480,9 +1470,7 @@ func (e Env) ShellEnvOf(loc Location) (ShellEnv, error) {
 	if !ok || !rec.Live() {
 		return ShellEnv{}, fmt.Errorf("no AMQ identity for this Rex block (%s); it is assigned when an agent's first turn starts here with corex's hooks installed", loc.Block)
 	}
-	// A delegated agent's shells carry the marker even when its harness
-	// dropped it; nothing here ever clears it (lane.go).
-	return ShellEnv{AMRoot: e.Paths.Root(), AMMe: string(rec.Handle), Role: rec.Role, Lane: laneOf(rec.Role, rec.Delegated, e.Getenv)}, nil
+	return ShellEnv{AMRoot: e.Paths.Root(), AMMe: string(rec.Handle), Role: rec.Role}, nil
 }
 
 func shellQuote(s string) string {

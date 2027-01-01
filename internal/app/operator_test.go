@@ -41,7 +41,7 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 		seed{Handle: "codex-03", Kind: core.Codex, Role: "implementer", BlockID: "block:worker", SessionID: "session:epic", AgentPID: 703},
 		seed{Handle: "codex-04", Kind: core.Codex, BlockID: "block:summoned", SessionID: "session:plain2", AgentPID: 704, Parent: "codex-02", Depth: 1},
 		seed{Handle: "codex-05", Kind: core.Codex, BlockID: "block:launched", SessionID: "session:plain3", AgentPID: 705, Launched: true},
-		seed{Handle: "codex-06", Kind: core.Codex, BlockID: "block:unattended", SessionID: "session:plain4", AgentPID: 706, Delegated: true},
+		seed{Handle: "codex-06", Kind: core.Codex, BlockID: "block:unattended", SessionID: "session:plain4", AgentPID: 706},
 		seed{Handle: "codex-07", Kind: core.Codex, BlockID: "block:crew", SessionID: "session:crew", AgentPID: exitedPID},
 		seed{Handle: "codex-08", Kind: core.Codex, BlockID: "block:inepic", SessionID: "session:epic2", AgentPID: 708},
 		seed{Handle: "codex-09", Kind: core.Codex, BlockID: "block:inhub", SessionID: "session:hub", AgentPID: 709},
@@ -49,7 +49,7 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 		seed{Handle: "claude-12", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:otherhub", SessionID: "session:hub4", AgentPID: 712, AgentSessionID: "s-otherhub"},
 		seed{Handle: "claude-13", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:samehub", SessionID: "session:hub5", AgentPID: 713, AgentSessionID: "s-samehub"},
 		seed{Handle: "claude-14", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:exited", SessionID: "session:hub", AgentPID: exitedPID, AgentSessionID: "s-exited"},
-		seed{Handle: "claude-15", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:personal-delegated", SessionID: "session:hub6", AgentPID: 715, Delegated: true},
+		seed{Handle: "claude-15", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:personal-delegated", SessionID: "session:hub6", AgentPID: 715},
 		seed{Handle: "claude-11", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:nopid", SessionID: "session:hub3", AgentSessionID: "s-nopid"},
 	)
 	if err := e.Store.PutSessionCrew("session:crew", store.SessionCrew{Crew: "pair"}); err != nil {
@@ -74,7 +74,6 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 		{"a Desktop app's agy", map[string]string{"ANTIGRAVITY_CONVERSATION_ID": "desktop"}, nil, "agy"},
 		{"a personal agent's pane", map[string]string{"REX_BLOCK": "block:personal"}, nil, "claude-01"},
 		{"a personal agent's tool shell", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: fakePID + 9001}, {PID: 701}}, "claude-01"},
-		{"a personal agent inheriting ME_LANE", map[string]string{"REX_BLOCK": "block:personal", "ME_LANE": "delegated"}, nil, "claude-01"},
 		{"a personal agent under another of its Hub", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: fakePID + 9001}, {PID: 701}, {PID: 713}}, "claude-01"},
 		{"a standalone agent's pane", map[string]string{"REX_BLOCK": "block:alone"}, nil, "codex-02"},
 		{"a standalone agent's tool shell", map[string]string{"CODEX_THREAD_ID": "s-alone"}, []proc{{PID: fakePID + 9001}, {PID: 702}}, "codex-02"},
@@ -92,13 +91,9 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 		{"the user's shell with the retired AGY_UNATTENDED", map[string]string{"AGY_UNATTENDED": "yes"}, nil, "user"},
 		{"a Desktop agent with the retired AGY_UNATTENDED", map[string]string{"CODEX_THREAD_ID": "desktop", "AGY_UNATTENDED": "yes"}, nil, "codex"},
 
-		{"ME_LANE=delegated", map[string]string{"ME_LANE": "delegated"}, nil, GuardDelegated},
-		{"a misspelled ME_LANE=1", map[string]string{"ME_LANE": "1"}, nil, GuardDelegated},
-		{"a Desktop agent in the delegated lane", map[string]string{"CODEX_THREAD_ID": "desktop", "ME_LANE": "delegated"}, nil, GuardDelegated},
-		{"a standalone agent with the lane marker", map[string]string{"REX_BLOCK": "block:alone", "ME_LANE": "delegated"}, nil, GuardDelegated},
-		{"a delegated agent of no role", map[string]string{"REX_BLOCK": "block:unattended"}, nil, GuardDelegated},
-		{"an unrecorded agy's tool shell in the delegated lane", map[string]string{"ME_LANE": "delegated"}, []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 9002, Name: "agy"}}, GuardDelegated},
-		{"a personal agent recorded delegated", map[string]string{"REX_BLOCK": "block:personal-delegated"}, nil, GuardDelegated},
+		// The environment names no plane: whoever the records and the
+		// process tree say the caller is, that is what it is.
+		{"a standalone agent of no role", map[string]string{"REX_BLOCK": "block:unattended"}, nil, "codex-06"},
 		{"a worker's pane", map[string]string{"REX_BLOCK": "block:worker"}, nil, GuardOperatorOnly},
 		{"a summoned agent of no role", map[string]string{"REX_BLOCK": "block:summoned"}, nil, GuardOperatorOnly},
 		{"a launched agent of no role", map[string]string{"REX_BLOCK": "block:launched"}, nil, GuardOperatorOnly},

@@ -72,12 +72,12 @@ func newReviveWorld(t *testing.T) *reviveWorld {
 	long := time.Now().Add(-time.Hour)
 	put(t, e,
 		seed{Handle: "claude-01", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:me", SessionID: "session:me", WindowID: "window:me", AgentPID: os.Getpid(), AdoptedAt: time.Now()},
-		seed{Handle: "pi-01", Kind: core.Pi, Role: implementerRole, BlockID: "block:o", SessionID: reviveSess, WindowID: "window:o", AgentPID: deadPID, AgentSessionID: orchSID, Cwd: w.dir, Delegated: true, Launched: true, Model: "anthropic/claude-opus", Effort: "high", AdoptedAt: long},
-		seed{Handle: "pi-02", Kind: core.Pi, Role: "reviewer", Parent: "pi-01", Depth: 1, BlockID: "block:n", SessionID: reviveSess, WindowID: "window:n", AgentPID: deadPID, AgentSessionID: revSID, Cwd: w.dir, Delegated: true, AdoptedAt: long},
-		parkedFor(seed{Handle: "pi-03", Kind: core.Pi, Role: "implementer", BlockID: "block:w", SessionID: reviveSess, WindowID: "window:w", AgentPID: deadPID, AgentSessionID: workerSID, Cwd: w.dir, Delegated: true, AdoptedAt: long}, "agent_gone"),
-		parkedFor(seed{Handle: "pi-04", Kind: core.Pi, Role: "reviewer", BlockID: "block:r", SessionID: reviveSess, WindowID: "window:r", AgentPID: deadPID, AgentSessionID: retiredSID, Cwd: w.dir, Delegated: true, AdoptedAt: long}, store.DepartRetired),
+		seed{Handle: "pi-01", Kind: core.Pi, Role: implementerRole, BlockID: "block:o", SessionID: reviveSess, WindowID: "window:o", AgentPID: deadPID, AgentSessionID: orchSID, Cwd: w.dir, Launched: true, Model: "anthropic/claude-opus", Effort: "high", AdoptedAt: long},
+		seed{Handle: "pi-02", Kind: core.Pi, Role: "reviewer", Parent: "pi-01", Depth: 1, BlockID: "block:n", SessionID: reviveSess, WindowID: "window:n", AgentPID: deadPID, AgentSessionID: revSID, Cwd: w.dir, AdoptedAt: long},
+		parkedFor(seed{Handle: "pi-03", Kind: core.Pi, Role: "implementer", BlockID: "block:w", SessionID: reviveSess, WindowID: "window:w", AgentPID: deadPID, AgentSessionID: workerSID, Cwd: w.dir, AdoptedAt: long}, "agent_gone"),
+		parkedFor(seed{Handle: "pi-04", Kind: core.Pi, Role: "reviewer", BlockID: "block:r", SessionID: reviveSess, WindowID: "window:r", AgentPID: deadPID, AgentSessionID: retiredSID, Cwd: w.dir, AdoptedAt: long}, store.DepartRetired),
 	)
-	if err := e.Store.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: reviveSess, Server: fakeServer, LeadRole: implementerRole, LeadHandle: "pi-01", Delegated: true, CreatedAt: long}); err != nil {
+	if err := e.Store.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: reviveSess, Server: fakeServer, LeadRole: implementerRole, LeadHandle: "pi-01", CreatedAt: long}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: reviveSess, Server: fakeServer, Name: "login revamp", Dir: w.dir, PersonalHandle: "claude-01", State: store.EpicOpened, UpdatedAt: long}); err != nil {
@@ -386,9 +386,9 @@ func TestReviveRespawnsAClosedLeadBlockInANewTab(t *testing.T) {
 }
 
 // The command typed in place runs a launcher script whose exec is the
-// harness's resume with the model and effort the agent was launched on,
-// the launch env adoption records, and ME_LANE=delegated.
-func TestReviveLauncherCarriesUnattendedAndLaunchFlags(t *testing.T) {
+// harness's resume with the model and effort the agent was launched on and
+// the launch env adoption records.
+func TestReviveLauncherCarriesLaunchFlags(t *testing.T) {
 	w := newReviveWorld(t)
 	w.term.mu.Lock()
 	w.term.wrote = nil // nothing adopts: the launcher is read before it would run
@@ -410,7 +410,7 @@ func TestReviveLauncherCarriesUnattendedAndLaunchFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := string(b)
-	want := "exec 'env' '" + RevivedEnv + "=1' 'ME_LANE=delegated' 'COREX_MODEL=anthropic/claude-opus' 'COREX_EFFORT=high' 'pi' '--model' 'anthropic/claude-opus' '--thinking' 'high' '--session' '" + orchSID + "' "
+	want := "exec '" + w.e.SelfBin + "' '__internal' '" + FenceVerb + "' '" + FenceRevive + "' 'pi-01' '--' 'env' '" + RevivedEnv + "=1' 'COREX_MODEL=anthropic/claude-opus' 'COREX_EFFORT=high' 'pi' '--model' 'anthropic/claude-opus' '--thinking' 'high' '--session' '" + orchSID + "' "
 	if !strings.Contains(body, want) || !strings.Contains(body, "cd -- '"+w.dir+"' || exit 1") || !strings.Contains(body, "rm -- '"+script+"' 2>/dev/null || exit 0") {
 		t.Errorf("launcher:\n%s\nwant %s", body, want)
 	}
@@ -435,16 +435,13 @@ func TestReviveCommandPerHarness(t *testing.T) {
 	}
 	for _, c := range cases {
 		rec := agent{Identity: store.Identity{Kind: c.kind, Sessions: []string{"old", "s-1"}}}
-		cmd, ok := reviveCommand(rec, c.launch, "P", true, slices.Clip)
+		cmd, ok := reviveCommand(rec, c.launch, "P", slices.Clip)
 		if !ok {
 			t.Fatalf("%s: not resumable", c.kind)
 		}
-		env := []string{"env", "ME_LANE=delegated", LaunchModelEnv + "=" + c.launch.Model, LaunchEffortEnv + "=" + c.launch.Effort}
+		env := []string{"env", LaunchModelEnv + "=" + c.launch.Model, LaunchEffortEnv + "=" + c.launch.Effort}
 		if !slices.Equal(cmd, append(env, c.want...)) {
 			t.Errorf("%s: %q", c.kind, cmd)
-		}
-		if cmd, _ := reviveCommand(rec, c.launch, "P", false, slices.Clip); slices.Contains(cmd, "ME_LANE=delegated") {
-			t.Errorf("%s attended: %q", c.kind, cmd)
 		}
 	}
 }
@@ -582,7 +579,7 @@ func TestReviveCarriesTheSessionTrustOfAGrantedProject(t *testing.T) {
 		t.Errorf("pi: %q", p.cmd)
 	}
 	agy := agent{Identity: store.Identity{Kind: core.Agy, Sessions: []string{workerSID}}}
-	cmd, _ := reviveCommand(agy, core.Launch{}, "P", true, func(argv []string) []string { return w.e.trustGate().Args(w.dir, argv) })
+	cmd, _ := reviveCommand(agy, core.Launch{}, "P", func(argv []string) []string { return w.e.trustGate().Args(w.dir, argv) })
 	if i := slices.Index(cmd, "agy"); i < 0 || cmd[i+1] != "--settings" {
 		t.Errorf("agy: %q", cmd)
 	}

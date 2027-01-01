@@ -112,7 +112,7 @@ func (e Env) fenceConsult() error {
 	if !ok {
 		return nil
 	}
-	return consultFenceRefused("this command runs in consult %s's process (pid %d), which never acts as the Operator or the user", f.Receipt, f.Process.PID)
+	return consultFenceRefused("this command runs in consult %s's process (pid %d), which never acts as the Operator or the user", f.ID, f.Process.PID)
 }
 
 func consultFenceRefused(format string, a ...any) error {
@@ -148,7 +148,7 @@ func (e Env) consultOfAdoption(token, server string, blk rex.Block, kind core.Ki
 		}
 		return store.ConsultReceipt{}, false, nil
 	}
-	r, found, err := e.Store.Consult(f.Receipt)
+	r, found, err := e.Store.Consult(f.ID)
 	if err != nil {
 		return r, true, err
 	}

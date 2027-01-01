@@ -265,29 +265,59 @@ func (e Env) keepFencedAttentionInHub(ctx context.Context, rec agent, event, key
 }
 
 // epicOwner is who owns an Epic in its Hub, which is who its reports ring: a
-// project, whose holder hears them (hearer), or a personal agent, or, for an
-// Epic opened outside Rex for no project and never linked by a personal agent,
-// nobody. A project's Handle is the personal agent that opened the Epic, or
-// last took it over: while nobody holds the project and it has no Coordinator
-// to look after it, that agent hears its reports. Owning an Epic grants nothing.
+// project, whose holder hears them (hearer), or a seat of the Hub -- a pane's
+// personal agent (pane:<handle>), or a registered endpoint (channel:<id>),
+// which has no Rex pane and no AMQ mailbox, and is told by the Hub's journal
+// (seatRoute) -- or, for an Epic opened outside Rex for no project and never
+// linked by a personal agent, nobody. A project's Handle is the personal agent
+// that opened the Epic, or last took it over: while nobody holds the project
+// and it has no Coordinator to look after it, that agent hears its reports.
+// Owning an Epic grants nothing.
 type epicOwner struct {
 	Project core.Project
 	Handle  core.Handle
+	// Seat is the owner's seat when it is one a record names: pane:<handle>
+	// for a personal agent in a pane, channel:<id> for a registered
+	// endpoint. Empty for a record of an earlier version, whose owner is a
+	// pane agent by its Handle (seat), and beside a project.
+	Seat core.Seat
 	// Since is when the record came to name the owner, zero when not
 	// recorded: a handle freed and adopted afresh after it names another
 	// agent.
 	Since time.Time
 }
 
-func (o epicOwner) none() bool { return o.Project.IsZero() && o.Handle == "" }
+func (o epicOwner) none() bool { return o.Project.IsZero() && o.Handle == "" && o.Seat == "" }
+
+// seat is the owner's seat: the one the record names, or the pane seat of
+// its handle for a record an earlier version wrote; "" for a project's
+// owner, which is who holds the project, and for nobody.
+func (o epicOwner) seat() core.Seat {
+	if !o.Project.IsZero() {
+		return ""
+	}
+	if o.Seat != "" {
+		return o.Seat
+	}
+	if o.Handle != "" {
+		return core.PaneSeat(o.Handle)
+	}
+	return ""
+}
+
+// channel reports whether owner is a channel seat: a registered endpoint of
+// the Hub, which has no Rex pane and no AMQ mailbox.
+func (o epicOwner) channel() bool {
+	return o.Project.IsZero() && o.Seat.Kind() == "channel"
+}
 
 // is reports whether o and p are the same owner, since whenever: one project,
-// whose opener is no part of it, or one personal agent.
+// whose opener is no part of it, or one seat.
 func (o epicOwner) is(p epicOwner) bool {
 	if !o.Project.IsZero() || !p.Project.IsZero() {
 		return o.Project == p.Project
 	}
-	return o.Handle == p.Handle
+	return o.seat() == p.seat()
 }
 
 // owning is who owns an Epic a opens, links, or takes over: the project it
@@ -300,18 +330,18 @@ func (a agent) owning() epicOwner {
 	case a.offProject() || !core.IsPersonal(a.Role):
 		return epicOwner{}
 	}
-	return epicOwner{Handle: a.Handle}
+	return epicOwner{Handle: a.Handle, Seat: core.PaneSeat(a.Handle)}
 }
 
-// recordedOwner is the owner a record of hub that names project, handle, and
-// since says. A project keeps the handle beside it: the agent that opened the
-// Epic or last took it over, who hears the project's reports while nobody holds
-// it and no Coordinator looks after it.
-func recordedOwner(hub core.HubKey, project string, handle core.Handle, since time.Time) epicOwner {
+// recordedOwner is the owner a record of hub that names project, handle, seat,
+// and since says. A project keeps the handle beside it: the agent that opened
+// the Epic or last took it over, who hears the project's reports while nobody
+// holds it and no Coordinator looks after it.
+func recordedOwner(hub core.HubKey, project string, handle core.Handle, seat core.Seat, since time.Time) epicOwner {
 	if project != "" {
 		return epicOwner{Project: core.Project{Hub: hub.Dir(), Name: project}, Handle: handle, Since: since}
 	}
-	return epicOwner{Handle: handle, Since: since}
+	return epicOwner{Handle: handle, Seat: seat, Since: since}
 }
 
 // ownerOf is who owns the Epic session in hub. One record says so: the Epic's
@@ -435,7 +465,7 @@ func (e Env) lifecycleOwner(hub core.HubKey, session string) (epicOwner, error) 
 	if since.IsZero() {
 		since = lc.OpenedAt
 	}
-	return recordedOwner(hub, lc.Project, lc.PersonalHandle, since), nil
+	return recordedOwner(hub, lc.Project, lc.PersonalHandle, lc.Seat, since), nil
 }
 
 // ownerOnLink is the owner l itself names, nobody when it names none.
@@ -444,7 +474,7 @@ func ownerOnLink(l core.Link) epicOwner {
 	if since.IsZero() {
 		since = l.CreatedAt
 	}
-	return recordedOwner(l.Hub, l.Project, l.PreferredPersonal, since)
+	return recordedOwner(l.Hub, l.Project, l.PreferredPersonal, l.Seat, since)
 }
 
 // speaksFor reports whether lc's owner is the Epic's in hub: it is unless lc

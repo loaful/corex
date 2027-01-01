@@ -200,7 +200,7 @@ func (e Env) launchConsult(ctx context.Context, rcpt store.ConsultReceipt, label
 func (e Env) consultCommand(rcpt store.ConsultReceipt, kind core.Kind, brief string, l core.Launch) []string {
 	harness := l.Args(kind, consultStart(kind, e.consultBrief(rcpt, brief)))
 	harness = e.trustGate().Args(rcpt.Cwd, harness)
-	cmd := withLaneEnv(withLaunchEnv(l, append([]string{e.SelfBin, "__internal", "consult-exec", rcpt.ID, "--"}, harness...)))
+	cmd := withLaunchEnv(l, append([]string{e.SelfBin, "__internal", "consult-exec", rcpt.ID, "--"}, harness...))
 	return append([]string{"env", ConsultEnv + "=" + rcpt.ID}, cmd[1:]...)
 }
 
@@ -310,7 +310,7 @@ func (e Env) consultHost(ctx context.Context, op Operator, r ConsultRequest) (co
 		a := *op.Agent
 		return consultHost{server: op.Agent.Server, session: op.Agent.SessionID, hub: p.HubKey, opener: &a}, nil
 	}
-	if op.Agent == nil && op.Loc.Block != "" && r.Session == "" {
+	if !op.Seated() && op.Agent == nil && op.Loc.Block != "" && r.Session == "" {
 		if blk, err := e.Rex.InspectBlock(ctx, op.Loc.Block); err == nil && blk.SessionID != "" {
 			if p, ok, err := e.Store.SessionPolicy(blk.SessionID); err != nil {
 				return consultHost{}, err
@@ -319,7 +319,7 @@ func (e Env) consultHost(ctx context.Context, op Operator, r ConsultRequest) (co
 			}
 		}
 	}
-	dir, err := hubFlagDir(r.Hub)
+	dir, err := e.authorizeHub(op, CapHub, r.Hub)
 	if err != nil {
 		return consultHost{}, err
 	}
@@ -376,7 +376,7 @@ func (e Env) replayConsult(ctx context.Context, op Operator, prev store.ConsultR
 	if prev.RequestHash != hash {
 		return ConsultResult{}, reused
 	}
-	if op.Personal() {
+	if op.Seated() {
 		scope, err := e.consultScopeOf(ctx, op, "")
 		if err != nil {
 			return ConsultResult{}, err
@@ -532,7 +532,7 @@ func (e Env) consultHub(ctx context.Context, op Operator, hubFlag string) (core.
 	if op.Personal() {
 		return e.hubOfSession(op.Agent.SessionID)
 	}
-	dir, err := hubFlagDir(hubFlag)
+	dir, err := e.authorizeHub(op, CapHub, hubFlag)
 	if err != nil {
 		return "", err
 	}
@@ -794,7 +794,7 @@ func (e Env) consultOfBlock(ctx context.Context, op Operator, block string) (sto
 // an outside Operator on its server), else notFound: a consult of another
 // Hub is not told apart from none.
 func (e Env) consultInScope(ctx context.Context, op Operator, r store.ConsultReceipt, notFound error) (store.ConsultReceipt, error) {
-	if op.Personal() {
+	if op.Seated() {
 		scope, err := e.consultScopeOf(ctx, op, "")
 		if err != nil {
 			return r, err

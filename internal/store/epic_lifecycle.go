@@ -104,6 +104,12 @@ type EpicLifecycle struct {
 	Project           string      `json:"desk,omitempty"`
 	PersonalHandle    core.Handle `json:"personal_handle,omitempty"`
 	PersonalSessionID string      `json:"personal_session_id,omitempty"`
+	// Seat is the seat that owns the Epic: pane:<handle> for the personal
+	// agent PersonalHandle names, channel:<id> for a registered endpoint,
+	// which has no pane agent and no handle (PersonalHandle stays empty).
+	// Empty for a record an earlier version wrote, whose owner is the pane
+	// agent of PersonalHandle.
+	Seat core.Seat `json:"seat,omitempty"`
 	// For is the task the Epic was opened for, its number in the Hub's inbox
 	// (epic open --for), which is answered once its last Epic is closed; 0 for
 	// none.
@@ -111,6 +117,10 @@ type EpicLifecycle struct {
 	// OwnedAt is when the owner took the Epic over; zero for the one it was
 	// opened for.
 	OwnedAt time.Time `json:"owned_at,omitzero"`
+	// OwnerRev counts the changes of owner the Epic's record saw: each
+	// transfer of the Epic is a note of its own, and the recovery of one
+	// transfer's note is the same note.
+	OwnerRev int64 `json:"owner_rev,omitempty"`
 	// Taken is when the Epic was last taken up with `hub take` while it was of
 	// each project, by the project's name: changed hands or already the holder's.
 	// It stays the project of a task that names the Epic by its session id, so
@@ -145,6 +155,17 @@ type EpicLifecycle struct {
 	ClosedLinks []core.Link `json:"closed_links,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
+}
+
+// NoteOwner records seat and handle as the Epic's owner at now, and whether
+// the owner changed: an owner revision counts the transfers of the Epic.
+func (l *EpicLifecycle) NoteOwner(seat core.Seat, handle core.Handle, session string, now time.Time) bool {
+	changed := l.Seat != seat || l.PersonalHandle != handle
+	if changed {
+		l.OwnerRev++
+	}
+	l.Seat, l.PersonalHandle, l.PersonalSessionID, l.OwnedAt = seat, handle, session, now
+	return changed
 }
 
 // NoteTaken records that the Epic was taken up with `hub take` at now while it was
@@ -448,6 +469,9 @@ type EpicOpRecord struct {
 	For               int64       `json:"for,omitempty"`
 	PersonalHandle    core.Handle `json:"personal_handle"`
 	PersonalSessionID string      `json:"personal_session_id"`
+	// Seat is the seat the open was for, when it was a channel seat: an
+	// endpoint has no handle, and its Epic is the endpoint's.
+	Seat core.Seat `json:"seat,omitempty"`
 	// LeadBlock is the lead's pane; its key keeps the name records were
 	// written under.
 	LeadBlock string `json:"orchestrator_block,omitempty"`

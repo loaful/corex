@@ -158,8 +158,8 @@ func TestAnAppointmentOpensTheCoordinator(t *testing.T) {
 	if l.Dir != projectFolder(w.hub, "alpha") || l.Label != core.CoordinatorRole || !strings.Contains(cmd, "\x00claude\x00") || !strings.Contains(cmd, "haiku") || l.Command[len(l.Command)-1] != core.CoordinatorPrompt {
 		t.Errorf("opened %+v", l)
 	}
-	if strings.Contains(cmd, "QUOTE ME") || strings.Contains(cmd, LaneEnv+"=") {
-		t.Errorf("the command quotes the user or leaves their lane: %q", l.Command)
+	if strings.Contains(cmd, "QUOTE ME") {
+		t.Errorf("the command quotes the user: %q", l.Command)
 	}
 	w.is(t, "opened", l.Block, core.CoordinatorRole, true)
 	if again := w.appoint(t, AppointRequest{}); again.Coordinator.Status != CoordinatorHere || again.Changed {
@@ -182,7 +182,7 @@ func TestWorkThatWaitsOpensOneCoordinator(t *testing.T) {
 	w.appoint(t, AppointRequest{Repos: []string{w.dir}})
 	w.leave(t)
 	_ = w.e.HubSweep(t.Context(), w.key())
-	w.settled(t, "an entry kept before the appointment", 0, 1)
+	w.settled(t, "an entry kept before the appointment", 0, 0)
 	if r := w.send(t, p1, ProjectSendRequest{Project: "alpha", Body: "kept before", OpID: "before"}); r.Coordinator.Status != CoordinatorVacant || r.Coordinator.Reason != reasonKeptBefore {
 		t.Errorf("its retry: %+v", r.Coordinator)
 	}
@@ -193,7 +193,7 @@ func TestWorkThatWaitsOpensOneCoordinator(t *testing.T) {
 	if _, err := w.e.SendToProject(t.Context(), p1, ProjectSendRequest{Project: "alpha", Body: "only to know", OpID: "fyi"}); reasonOf(err) != "op_id_reused" {
 		t.Errorf("the same op id that opens: %v", err)
 	}
-	w.settled(t, "--informs", 0, 2)
+	w.settled(t, "--informs", 0, 0)
 
 	var both [2]ProjectSendResult
 	var wg sync.WaitGroup
@@ -207,7 +207,7 @@ func TestWorkThatWaitsOpensOneCoordinator(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	w.settled(t, "two at once", 1, 2)
+	w.settled(t, "two at once", 1, 0)
 	opened := 0
 	for _, r := range both {
 		if r.Coordinator.Status == CoordinatorOpened {
@@ -233,7 +233,7 @@ func TestWorkThatWaitsOpensOneCoordinator(t *testing.T) {
 	for range 2 {
 		_ = w.e.HubSweep(t.Context(), w.key())
 	}
-	w.settled(t, "each opened one left", tabs, 4)
+	w.settled(t, "each opened one left", tabs, 0)
 	if tabs > 2 {
 		t.Errorf("two tasks opened %d tabs", tabs)
 	}
@@ -257,7 +257,11 @@ func TestAReportOpensTheCoordinator(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.e.ringHub(t.Context(), answer)
-	shown++ // nobody is there, so the desktop has it
+	// Nobody is there, so the answer waits in the inbox, shown nothing: the
+	// desktop is told by the human queue's delivery slot, not by the ring.
+	if waits, err := w.e.Store.HubWaits(w.key()); err != nil || len(waits) == 0 {
+		t.Errorf("an answer nobody heard waits: %v %v", waits, err)
+	}
 	w.settled(t, "an answer", 0, shown)
 
 	w.report(t, epic, "done")
@@ -283,21 +287,21 @@ func TestAFailedStartPausesTheProject(t *testing.T) {
 		w.term.mu.Unlock()
 	}
 	r := w.send(t, p1, ProjectSendRequest{Project: "alpha", Body: "one"})
-	if c := r.Coordinator; c.Status != CoordinatorNotOpened || c.Reason != string(core.StartupExited) || !strings.Contains(c.Detail, "corex project appoint 'alpha' --asked") || !r.Shown {
+	if c := r.Coordinator; c.Status != CoordinatorNotOpened || c.Reason != string(core.StartupExited) || !strings.Contains(c.Detail, "corex project appoint 'alpha' --asked") || r.Shown {
 		t.Errorf("a start that failed: %+v", r)
 	}
-	w.settled(t, "a start that failed", 1, 1)
-	if got := w.shownNow()[0]; !strings.Contains(got, "Its Coordinator could not be opened: claude was opened in") {
-		t.Errorf("the desktop: %s", got)
+	w.settled(t, "a start that failed", 1, 0)
+	if waits, err := w.e.Store.HubWaits(noticeHub(w.hub)); err != nil || len(waits) == 0 {
+		t.Errorf("the entry nobody heard waits: %v %v", waits, err)
 	}
 	w.send(t, p1, ProjectSendRequest{Project: "alpha", Body: "two"})
-	w.settled(t, "a second task at a paused project", 1, 2)
+	w.settled(t, "a second task at a paused project", 1, 0)
 
 	// Appointed again it is tried again, and that may fail too.
 	if c := w.appoint(t, AppointRequest{}).Coordinator; c.Status != CoordinatorNotOpened || c.Reason != string(core.StartupExited) {
 		t.Errorf("appointed again: %+v", c)
 	}
-	w.settled(t, "appointed again", 2, 2)
+	w.settled(t, "appointed again", 2, 0)
 	openAt(t, w.e, w.term, "block:c", "s3", projectFolder(w.hub, "alpha"))
 	w.procs.Wait()
 	if o := w.opening(t); o.State != store.OpeningOpened || o.Detail != "" {
@@ -308,7 +312,7 @@ func TestAFailedStartPausesTheProject(t *testing.T) {
 	if c := w.send(t, p1, ProjectSendRequest{Project: "alpha", Body: "three"}).Coordinator; c.Status != CoordinatorOpened {
 		t.Errorf("after the pause: %+v", c)
 	}
-	w.settled(t, "after the pause", 3, 2)
+	w.settled(t, "after the pause", 3, 0)
 }
 
 // What Rex answers to the tab is lost, or the keeper died as the agent started:
@@ -358,17 +362,17 @@ func TestARefusedOpeningIsTriedAgain(t *testing.T) {
 	}
 	folder := projectFolder(w.hub, "alpha")
 	r := w.send(t, p1, ProjectSendRequest{Project: "alpha", Body: "one"})
-	if c := r.Coordinator; c.Status != CoordinatorNotOpened || c.Reason != trust.ReasonUntrusted || c.Next != "corex trust grant "+shellQuote(folder) || !r.Shown {
+	if c := r.Coordinator; c.Status != CoordinatorNotOpened || c.Reason != trust.ReasonUntrusted || c.Next != "corex trust grant "+shellQuote(folder) || r.Shown {
 		t.Errorf("an untrusted folder: %+v", r)
 	}
-	w.settled(t, "an untrusted folder", 0, 1)
+	w.settled(t, "an untrusted folder", 0, 0)
 	if err := os.WriteFile(claude, trusted, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if c := w.send(t, p1, ProjectSendRequest{Project: "alpha", Body: "two"}).Coordinator; c.Status != CoordinatorOpened {
 		t.Errorf("trusted now: %+v", c)
 	}
-	w.settled(t, "trusted now", 1, 1)
+	w.settled(t, "trusted now", 1, 0)
 
 	// With no session of the Hub open there is no place for a tab; the next
 	// personal agent makes one, and what waited opens the Coordinator there.
@@ -380,9 +384,9 @@ func TestARefusedOpeningIsTriedAgain(t *testing.T) {
 	if c := w.send(t, w.user(), ProjectSendRequest{Project: "alpha", Body: "three"}).Coordinator; c.Reason != reasonNoHubSession {
 		t.Errorf("no session: %+v", c)
 	}
-	w.settled(t, "no session", 1, 3) // the second task was left unread
+	w.settled(t, "no session", 1, 0) // the second task was left unread
 	openAt(t, w.e, w.term, "block:c", "s3", w.hub)
-	w.settled(t, "a session again", 2, 3)
+	w.settled(t, "a session again", 2, 0)
 	if a := w.holder(t, "alpha"); a.SessionID != "session:t" {
 		t.Errorf("opened in %q", a.SessionID)
 	}
@@ -514,8 +518,8 @@ func TestAnOpeningAsksAgainWhatWaits(t *testing.T) {
 	}
 }
 
-// A keeper that dies between the pause and its notice leaves the notice to the
-// next one.
+// A keeper that dies between the pause and what the pause owes leaves it to the
+// next one: the entry nobody heard stays in the Hub's inbox, waiting.
 func TestTheNextKeeperTellsWhatAPauseOwes(t *testing.T) {
 	w := newKeptProjects(t)
 	openAt(t, w.e, w.term, "block:b", "s2", w.hub)
@@ -540,7 +544,10 @@ func TestTheNextKeeperTellsWhatAPauseOwes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	w.settled(t, "after the next keeper", 0, 1)
+	w.settled(t, "after the next keeper", 0, 0)
+	if waits, err := w.e.Store.HubWaits(noticeHub(w.hub)); err != nil || !slices.Contains(waits, x.Seq) {
+		t.Errorf("what the pause owes waits: %v %v, want entry %d", waits, err, x.Seq)
+	}
 }
 
 // An end waits for the agent that starts as it is given, who is a personal
@@ -581,7 +588,7 @@ func TestAnEndWaitsForTheOpeningUnderWay(t *testing.T) {
 	if r := w.send(t, p1, ProjectSendRequest{Project: "alpha", Body: "later"}); r.Coordinator.Status != CoordinatorNone {
 		t.Errorf("after the end: %+v", r.Coordinator)
 	}
-	w.settled(t, "after the end", 1, 1)
+	w.settled(t, "after the end", 1, 0)
 }
 
 // With nobody appointed nothing is opened, started, or written for a project.
@@ -594,10 +601,10 @@ func TestWithNobodyAppointedNothingOpens(t *testing.T) {
 	w.leave(t)
 	w.report(t, epic, "done")
 	r := w.send(t, w.at(t, "block:b"), ProjectSendRequest{Project: "alpha", Body: "one"})
-	if r.Coordinator != (CoordinatorView{Status: CoordinatorNone}) || !r.Shown {
+	if r.Coordinator != (CoordinatorView{Status: CoordinatorNone}) || r.Shown {
 		t.Errorf("sent: %+v", r)
 	}
-	w.settled(t, "nobody appointed", 0, shown+2)
+	w.settled(t, "nobody appointed", 0, shown)
 	if _, err := os.Stat(filepath.Join(w.e.Paths.Extensions(), "desks")); !errors.Is(err, os.ErrNotExist) || w.keepers != 0 {
 		t.Errorf("%d keepers ran, and the projects' records: %v", w.keepers, err)
 	}

@@ -93,7 +93,11 @@ func unread(t *testing.T, e Env, h string) []string {
 
 // tokenOf is the summon token a launch carries in its environment.
 func tokenOf(l launch) string {
-	return strings.TrimPrefix(l.Command[1], SummonEnv+"=")
+	c := unfence(l.Command)
+	if len(c) < 2 {
+		return ""
+	}
+	return strings.TrimPrefix(c[1], SummonEnv+"=")
 }
 
 // launchProgram is the launch command after its env prefix.
@@ -101,6 +105,7 @@ func launchProgram(l launch) []string { return program(l.Command) }
 
 // program is cmd after an env prefix and its assignments.
 func program(cmd []string) []string {
+	cmd = unfence(cmd)
 	if len(cmd) == 0 || cmd[0] != "env" {
 		return cmd
 	}
@@ -169,7 +174,7 @@ func TestSummonResumesADepartedPeer(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 	l := term.launches[0]
-	if l.Dir != workDir(t, e, "app") || l.Command[0] != "env" || !strings.HasPrefix(l.Command[1], SummonEnv+"=") || launchProgram(l)[0] != "codex" || !strings.Contains(strings.Join(launchProgram(l), " "), " --no-daemon resume thread-2 ") || !strings.Contains(l.Command[len(l.Command)-1], e.SelfBin+" mail drain") || l.Label != "reviewer(codex-02)" {
+	if l.Dir != workDir(t, e, "app") || unfence(l.Command)[0] != "env" || tokenOf(l) == "" || launchProgram(l)[0] != "codex" || !strings.Contains(strings.Join(launchProgram(l), " "), " --no-daemon resume thread-2 ") || !strings.Contains(l.Command[len(l.Command)-1], e.SelfBin+" mail drain") || l.Label != "reviewer(codex-02)" {
 		t.Fatalf("launch: %+v", l)
 	}
 	// Adopted, it is the same agent, lineage included.
@@ -208,7 +213,7 @@ func TestSummonStartsARoleOnceAuthorized(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 	l := term.launches[0]
-	if l.Dir != workDir(t, e, "app") || l.Label != "reviewer | look at #42" || l.Command[0] != "env" || launchProgram(l)[0] != "codex" || !strings.Contains(l.Command[len(l.Command)-1], "please review #42") || !strings.Contains(l.Command[len(l.Command)-1], e.SelfBin+" mail send --to claude-01") {
+	if l.Dir != workDir(t, e, "app") || l.Label != "reviewer | look at #42" || unfence(l.Command)[0] != "env" || launchProgram(l)[0] != "codex" || !strings.Contains(l.Command[len(l.Command)-1], "please review #42") || !strings.Contains(l.Command[len(l.Command)-1], e.SelfBin+" mail send --to claude-01") {
 		t.Fatalf("launch: %+v", l)
 	}
 	if n, _ := e.Store.PendingSummons("session:s", e.Now()); n != 1 {

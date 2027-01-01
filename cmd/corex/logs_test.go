@@ -15,6 +15,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // secrets planted in the test logs; none may leave corex.
@@ -422,11 +425,20 @@ func TestLogsGuard(t *testing.T) {
 	stubTools(t)
 	plantLogs(t)
 	state := os.Getenv("COREX_HOME")
-	before := treeStat(t, state)
 	out := filepath.Join(home, "b.tar.gz")
+	// An Epic's worker, the test process under it, is no Operator.
+	st := store.Store{P: store.Paths{Home: state}}
+	if err := st.PutEpicLifecycle(store.EpicLifecycle{SessionID: "session:epic", Server: "unix:///t.sock", State: store.EpicOpened}); err != nil {
+		t.Fatal(err)
+	}
+	if err := putAgent(st, testAgent{Handle: "codex-08", Kind: core.Codex, Role: "implementer", Server: "unix:///t.sock", BlockID: "block:above",
+		SessionID: "session:epic", WindowID: "window:1", AgentPID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	runInPane(t, st, "block:above")
+	before := treeStat(t, state)
 	for _, session := range []string{"an-agent", ""} {
 		t.Setenv("CLAUDE_CODE_SESSION_ID", session)
-		t.Setenv("ME_LANE", "delegated")
 		check(t, []want{
 			{[]string{"logs", "show"}, 6, "guard_denied"},
 			{[]string{"logs", "export", "--out", out}, 6, "guard_denied"},
@@ -435,7 +447,7 @@ func TestLogsGuard(t *testing.T) {
 		})
 		for _, mode := range []string{"--json", "--text"} {
 			r := invoke(t, "", "logs", "show", "watchdog.log", mode)
-			if r.code != 6 || !strings.Contains(r.stdout+r.stderr, "guard_denied") && !strings.Contains(r.stderr, "the Operator") {
+			if r.code != 6 || !strings.Contains(r.stdout+r.stderr, "guard_denied") && !strings.Contains(r.stdout+r.stderr, "operator_only") {
 				t.Errorf("session %q %s: exit %d %q %q", session, mode, r.code, r.stdout, r.stderr)
 			}
 			for _, s := range plantedSecrets {
@@ -451,7 +463,7 @@ func TestLogsGuard(t *testing.T) {
 	if after := treeStat(t, state); !slices.Equal(before, after) {
 		t.Errorf("a refusal changed the state directory:\nbefore %q\nafter  %q", before, after)
 	}
-	t.Setenv("ME_LANE", "")
+	runInPane(t, st, "")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "an-agent")
 	r := invoke(t, "", "logs", "show", "--json")
 	if r.code != 0 {

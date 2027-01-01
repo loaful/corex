@@ -100,7 +100,7 @@ func epicAmendApprove(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	ctx, cancel := within(c, 30*time.Second)
 	defer cancel()
 	res, err := env.ApproveAmendment(ctx, c.Getenv, app.ApproveRequest{Hub: in.Str("hub"), AmID: in.Arg("am"), ExpectedSHA256: in.Str("expected-sha256"),
-		Asked: asked, Via: in.Str("via"), OpID: in.Str("op-id"), DryRun: in.DryRun()})
+		Asked: asked, OpID: in.Str("op-id"), DryRun: in.DryRun()})
 	if err != nil {
 		return cli.Result{}, err
 	}

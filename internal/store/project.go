@@ -233,9 +233,12 @@ type TaskTaker struct {
 	Seq     int64       `json:"seq"`
 	Project string      `json:"desk,omitempty"`
 	Handle  core.Handle `json:"handle,omitempty"`
-	By      core.Handle `json:"by"`
-	At      time.Time   `json:"at"`
-	Asked   string      `json:"asked,omitempty"`
+	// Seat is the seat that took the result over: channel:<id> for a
+	// registered endpoint, which has no handle.
+	Seat  core.Seat   `json:"seat,omitempty"`
+	By    core.Handle `json:"by"`
+	At    time.Time   `json:"at"`
+	Asked string      `json:"asked,omitempty"`
 }
 
 func (p Paths) taskTakerPath(hub string, seq int64) string {

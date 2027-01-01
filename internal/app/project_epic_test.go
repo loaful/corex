@@ -305,11 +305,12 @@ func TestAnOpIDKeepsItsProject(t *testing.T) {
 }
 
 // A holder is replaced while several of its project's Epics are open. Each report
-// rings the holder of the moment, once; with nobody there it shows on the
-// desktop once, naming the project and its folder, and waits. The next holder is
-// shown every open Epic and what waits on it, and is rung for each; the old
-// one, resumed beside it, hears nothing, what it left unread included; and
-// when it holds the project again it is rung for what still waits.
+// rings the holder of the moment, once; with nobody there it waits in the
+// Hub's inbox, shown nothing on the desktop (what waits for the human is the
+// human queue's, the delivery slot). The next holder is shown every open Epic
+// and what waits on it, and is rung for each; the old one, resumed beside it,
+// hears nothing, what it left unread included; and when it holds the project
+// again it is rung for what still waits.
 func TestTheHolderHearsItsProjectsEpics(t *testing.T) {
 	w := newProjectEpics(t)
 	first, notice := openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
@@ -330,19 +331,11 @@ func TestTheHolderHearsItsProjectsEpics(t *testing.T) {
 	w.report(t, two, "PR #2\n")
 	w.report(t, other, "PR #3\n")
 	sweep(t, w.e, w.key(), 3)
-	for _, c := range []struct{ epic, project string }{{"login", "alpha"}, {"logout", "alpha"}, {"elsewhere", "beta"}} {
-		var n int
-		for _, s := range *w.shown {
-			if strings.Contains(s, c.epic) {
-				n++
-				if !strings.Contains(s, "Nobody holds the project "+c.project) || !strings.Contains(s, projectFolder(w.hub, c.project)) {
-					t.Errorf("the notice of %s: %q", c.epic, s)
-				}
-			}
-		}
-		if n != 1 {
-			t.Errorf("%s was shown %d times: %q", c.epic, n, *w.shown)
-		}
+	if len(*w.shown) != 0 {
+		t.Errorf("shown %q; want nothing for an entry nobody heard", *w.shown)
+	}
+	if waits, err := w.e.Store.HubWaits(w.key()); err != nil || len(waits) == 0 {
+		t.Errorf("what nobody heard waits in the inbox: %v %v", waits, err)
 	}
 
 	second, notice := openAt(t, w.e, w.term, "block:b", "s2", projectFolder(w.hub, "alpha"))
@@ -386,8 +379,8 @@ func TestTheHolderHearsItsProjectsEpics(t *testing.T) {
 			t.Errorf("hub:%s rang the holder that came back %d times", seq, got)
 		}
 	}
-	if len(*w.shown) != 4 {
-		t.Errorf("%d notices, want one for each entry nobody heard as it came or was left with: %q", len(*w.shown), *w.shown)
+	if len(*w.shown) != 0 {
+		t.Errorf("shown %q; want nothing for an entry nobody heard", *w.shown)
 	}
 }
 

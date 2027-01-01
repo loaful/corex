@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -29,7 +31,7 @@ type testAgent struct {
 }
 
 func putAgent(s store.Store, a testAgent) error {
-	id := store.Identity{Handle: a.Handle, Kind: a.Kind, Role: a.Role, FirstAdoptedAt: a.FirstAdoptedAt, Delegated: a.Delegated}
+	id := store.Identity{Handle: a.Handle, Kind: a.Kind, Role: a.Role, FirstAdoptedAt: a.FirstAdoptedAt}
 	if err := s.PutIdentity(id.WithSession(a.AgentSessionID)); err != nil {
 		return err
 	}
@@ -69,6 +71,40 @@ func runInPane(t *testing.T, s store.Store, block string) {
 		}
 	}
 	t.Setenv("REX_BLOCK", block)
+}
+
+// retireDelegated sets the retired delegated bit on h's identity, as an
+// earlier version of corex wrote it: the record was made in the execution
+// plane.
+func retireDelegated(t *testing.T, state string, h core.Handle) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(state, "identities", "*.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no identity files under %s: %v", state, err)
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		if m["handle"] != string(h) {
+			continue
+		}
+		m["delegated"] = true
+		out, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, out, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	t.Fatalf("no identity for %s under %s", h, state)
 }
 
 // placed is where h runs, or last ran, and whether it runs now.

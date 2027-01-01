@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/loaful/corex/internal/app"
 )
 
 // A Rex server restart, in a private server: the agents' processes die with
@@ -415,9 +417,9 @@ func TestEpicReviveResumesInPlaceAfterRexRestart(t *testing.T) {
 		if got := w.handleOf(want[h].name); got != h {
 			t.Errorf("%s came back as %s", want[h].name, got)
 		}
-		b, err := os.ReadFile(filepath.Join(w.dir, want[h].name+".lane"))
-		if err != nil || string(b) != "delegated" {
-			t.Errorf("%s is not in the delegated lane after the revive: %q %v", h, b, err)
+		b, err := os.ReadFile(filepath.Join(w.dir, want[h].name+".probe"))
+		if err != nil || strings.TrimSpace(string(b)) != app.GuardExecutionFence {
+			t.Errorf("%s is not fenced after the revive: %q %v", h, b, err)
 		}
 	}
 

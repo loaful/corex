@@ -367,7 +367,10 @@ func (e Env) noteInterventionRoute(ctx context.Context, x store.HubInboxEntry, o
 				continue
 			}
 			owner, reason := it.Audience.OwnerTarget, it.Audience.RouteReason
-			if o.To != "" {
+			if o.ToSeat != "" {
+				// A channel seat has no handle: the target is the seat.
+				owner = string(o.ToSeat)
+			} else if o.To != "" {
 				owner = string(o.To)
 			}
 			reason = o.Route

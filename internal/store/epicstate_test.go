@@ -995,3 +995,33 @@ func TestAnInterventionKeepsTheRefusalOfAStaleOperation(t *testing.T) {
 		t.Errorf("the refusal's unknown member was lost on the next write: %s", b)
 	}
 }
+
+// A sessionless seat note is acknowledged only once its frame is flushed: a
+// retry that finds the note already in the journal flushes it and reports a
+// flush that fails, as the append does.
+func TestASeatNoteIsAcknowledgedOnlyOnceFlushed(t *testing.T) {
+	s, _ := stateTestStore(t)
+	ctx := context.Background()
+	const hub = "/hubs/alpha"
+	note := JournalEntry{At: time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC), Kind: JournalSeat, Event: "seat_message",
+		ToSeat: "channel:notes", HubSeq: 1, NoteKey: "seat_message|channel:notes|1|k"}
+	flushJournal = func(*os.File) error { return fmt.Errorf("the disk says no") }
+	defer func() { flushJournal = fsutil.Sync }()
+	if seq, err := s.AppendSeatEvent(ctx, hub, note); err == nil {
+		t.Fatalf("a note whose flush failed: seq %d, want an error", seq)
+	}
+	// The frame is on disk but unacknowledged: the retry finds it, and a
+	// flush that still fails acknowledges nothing.
+	if seq, err := s.AppendSeatEvent(ctx, hub, note); err == nil {
+		t.Fatalf("a retry whose flush still failed: seq %d, want an error", seq)
+	}
+	flushJournal = fsutil.Sync
+	seq, err := s.AppendSeatEvent(ctx, hub, note)
+	if err != nil || seq != 1 {
+		t.Fatalf("the retry over an unflushed frame: seq %d %v, want 1", seq, err)
+	}
+	got, err := s.Journal(hub)
+	if err != nil || len(got) != 1 || got[0].NoteKey != note.NoteKey {
+		t.Fatalf("the journal after the retry: %+v %v", got, err)
+	}
+}

@@ -140,6 +140,9 @@ func snapshotFile(path string) ([]byte, error) {
 // Operator, to materialize: a personal agent only those of an Epic linked
 // to it (core.LinkMatchesPersonal).
 func (e Env) mayReadArtifacts(op Operator, session string) error {
+	if err := e.authorizeEpic(op, CapEpicRead, session); err != nil {
+		return err
+	}
 	if !op.Personal() {
 		return nil
 	}

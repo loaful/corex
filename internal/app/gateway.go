@@ -1113,7 +1113,7 @@ func (e Env) linkLocked(ctx context.Context, loc Location, epic string, link, dr
 		return l, false, err
 	}
 	by := rec.owning()
-	l = core.Link{Hub: me.Hub, Personal: me.Session(), Project: by.Project.Name, PreferredPersonal: by.Handle, Epic: core.SessionKey{Server: rec.Server, SessionID: epic}, CreatedBy: rec.Handle, CreatedAt: e.Now().UTC()}
+	l = core.Link{Hub: me.Hub, Personal: me.Session(), Project: by.Project.Name, PreferredPersonal: by.Handle, Seat: by.seat(), Epic: core.SessionKey{Server: rec.Server, SessionID: epic}, CreatedBy: rec.Handle, CreatedAt: e.Now().UTC()}
 	if !dryRun {
 		unlock, err := e.Store.LockEpicLifecycle(ctx)
 		if err != nil {
@@ -1157,7 +1157,7 @@ func (e Env) linkLocked(ctx context.Context, loc Location, epic string, link, dr
 		return l, false, err
 	} else if !owner.none() {
 		// The Epic has its owner: a link shares it and takes nothing over.
-		l.Project, l.PreferredPersonal = "", ""
+		l.Project, l.PreferredPersonal, l.Seat = "", "", ""
 	}
 	if dryRun {
 		return l, true, nil

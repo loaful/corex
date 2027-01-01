@@ -25,13 +25,14 @@ import (
 // is late with a task. A closed Epic, a program's event, and any other message
 // to one who is not there have none.
 
-// noticeWhy is why an entry is shown on the desktop.
+// noticeWhy is why an entry is shown on the desktop. An entry with no live
+// owner is not one of them: it waits in the Hub's inbox, and the human queue's
+// delivery slot picks who is told (the desktop is one human endpoint among the
+// seats, not the ring's fallback).
 type noticeWhy int
 
 const (
-	noticeNoOwner noticeWhy = iota
-	noticeUnresolved
-	noticeClosed
+	noticeUnresolved noticeWhy = iota
 	noticeEvent
 )
 
@@ -72,8 +73,6 @@ func (e Env) clickPane(x store.HubInboxEntry, why noticeWhy, untold agent) Locat
 		return holder.pane()
 	case why == noticeUnresolved:
 		return untold.pane()
-	case why == noticeNoOwner && x.Epic != "":
-		return e.leadPane(core.SessionKey{Server: x.HubKey.Server(), SessionID: x.Epic})
 	case why == noticeEvent:
 		return e.answererPane(x)
 	}
@@ -140,19 +139,11 @@ func (e Env) entryNotice(x store.HubInboxEntry, why noticeWhy) (title, text stri
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "%v\n", err)
 	}
-	if d := owner.Project; !d.IsZero() && why != noticeClosed {
+	if d := owner.Project; !d.IsZero() {
 		return e.projectNoticeText(d, name, entryWhat(x), where, why)
 	}
-	var reason string
-	switch why {
-	case noticeNoOwner:
-		reason = "No live agent owns this Epic."
-	case noticeUnresolved:
-		reason = "Its owner may not have been told."
-	case noticeClosed:
-		reason = "The Epic closed before anyone heard it."
-	}
-	if _, client, err := e.Store.EpicOrigin(x.Epic); why != noticeClosed && err == nil && !client {
+	reason := "Its owner may not have been told."
+	if _, client, err := e.Store.EpicOrigin(x.Epic); err == nil && !client {
 		reason += " Any agent in that directory can take it over."
 	}
 	return "corex: " + name, fmt.Sprintf("%s waits %s. %s", entryWhat(x), where, reason)

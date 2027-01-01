@@ -19,10 +19,10 @@ import (
 
 // hostVars are the variables of the host a test must never inherit: the
 // Rex pane and harness session of the agent running the tests, its
-// delegated marker, its trust stores, and its Hub.
+// retired markers, its trust stores, and its Hub.
 var hostVars = []string{
 	"REX_BLOCK", "REX_SESSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID",
-	"ME_LANE", "AGY_UNATTENDED", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "ME_HUB", "AGENT_TRACE_ID", "COREX_TRACE_ID",
+	"AGY_UNATTENDED", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "ME_HUB", "AGENT_TRACE_ID", "COREX_TRACE_ID",
 	"COREX_SUMMON", "CLAUDE_PID", "COREX_REX", "COREX_AMQ",
 }
 

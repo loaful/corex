@@ -171,6 +171,7 @@ func (e Env) advanceEpic(ctx context.Context, seed store.EpicLifecycle, state st
 		fill(&lc.PersonalHandle, seed.PersonalHandle)
 	}
 	fill(&lc.PersonalSessionID, seed.PersonalSessionID)
+	fill(&lc.Seat, seed.Seat)
 	fill(&lc.Crew, seed.Crew)
 	fill(&lc.Ref, seed.Ref)
 	fill(&lc.For, seed.For)
@@ -883,7 +884,7 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 		}
 	}
 	res.Unlinked = true
-	seed := store.EpicLifecycle{SessionID: epic.SessionID, Server: epic.Server, Hub: c.me.Hub, Project: owner.Project.Name, PersonalHandle: owner.Handle, PersonalSessionID: c.personalSession(), OpenOpID: openOpID, ClosedLinks: closedLinks}
+	seed := store.EpicLifecycle{SessionID: epic.SessionID, Server: epic.Server, Hub: c.me.Hub, Project: owner.Project.Name, PersonalHandle: owner.Handle, PersonalSessionID: c.personalSession(), Seat: owner.seat(), OpenOpID: openOpID, ClosedLinks: closedLinks}
 	if op != nil {
 		seed.CloseOpID = op.OpID
 	}

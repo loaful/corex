@@ -112,6 +112,8 @@ func (e Env) ReadGrantAsOperator(getenv func(string) string, session string) (Gr
 		if err := e.mayReadGrant(*op.Agent, session); err != nil {
 			return GrantRead{}, err
 		}
+	} else if err := e.authorizeEpic(op, CapEpicRead, session); err != nil {
+		return GrantRead{}, err
 	}
 	return e.readGrant(session)
 }

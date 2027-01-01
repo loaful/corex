@@ -95,8 +95,11 @@ func TestExitCodeMap(t *testing.T) {
 	}
 	t.Setenv("COREX_REX", filepath.Join(t.TempDir(), "no-rex"))
 	check(t, []want{{[]string{"agent", "list", "--session", s}, 1, "rex_unavailable"}})
-	t.Setenv("ME_LANE", "delegated")
+	// A command of tier user is the user's own shell's alone: a harness
+	// session no hook adopted does not run it.
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "a-desktop-session")
 	check(t, []want{{[]string{"trust", "grant", t.TempDir()}, 6, "guard_denied"}})
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 }
 
 func mapsEqual(a, b map[string]int) bool {
@@ -288,12 +291,11 @@ func TestPreIOValidation(t *testing.T) {
 // The Operator guard admits only the Operator (the user, their programs, a
 // personal agent, a top-level standalone agent) to every guarded command,
 // inside Rex and out alike: everyone else is refused with exit 6 guard_denied
-// before any Rex or amq call, dry run or not, and a run in the delegated lane
-// leaves the state directory as it was. An unadopted harness session outside
-// Rex (a Desktop app's agent) is the user's; an agent of an Epic is refused
-// from its own pane even after the Epic's narrator crashed, since its
-// session's records still say Epic. ME_LANE=delegated does not stop the Epic's
-// own coordination (mail send, agent summon).
+// before any Rex or amq call, dry run or not, and a refused run leaves the
+// state directory as it was. An unadopted harness session outside Rex (a
+// Desktop app's agent) is admitted only its coordination writes; an agent of
+// an Epic is refused from its own pane even after the Epic's narrator
+// crashed, since its session's records still say Epic.
 func TestOperatorGuard(t *testing.T) {
 	isolate(t)
 	marker := filepath.Join(t.TempDir(), "touched")
@@ -314,7 +316,7 @@ func TestOperatorGuard(t *testing.T) {
 		names = append(names, c.Name())
 	}
 	slices.Sort(names)
-	if want := []string{"consult close", "consult list", "consult open", "epic amend", "epic amend approve", "epic amend drop", "epic amend list", "epic amend show", "epic artifacts", "epic close", "epic diff", "epic grant", "epic list", "epic materialize", "epic open", "epic revive", "epic show", "epic state", "epic stop", "hub add", "hub inbox", "hub notify", "hub remove", "hub reply", "hub send", "hub take", "hub watch", "install remove", "install setup", "logs export", "logs show", "project appoint", "project dismiss", "project list", "project send", "stream panel", "trust grant", "trust revoke", "trust root add", "trust root remove"}; !slices.Equal(names, want) {
+	if want := []string{"consult close", "consult list", "consult open", "endpoint close", "endpoint list", "endpoint open", "endpoint register", "endpoint revoke", "endpoint run", "epic amend", "epic amend approve", "epic amend drop", "epic amend list", "epic amend show", "epic artifacts", "epic close", "epic diff", "epic grant", "epic list", "epic materialize", "epic open", "epic revive", "epic show", "epic state", "epic stop", "hub add", "hub inbox", "hub notify", "hub remove", "hub reply", "hub send", "hub take", "hub watch", "install remove", "install setup", "logs export", "logs show", "project appoint", "project dismiss", "project list", "project send", "stream panel", "trust grant", "trust revoke", "trust root add", "trust root remove"}; !slices.Equal(names, want) {
 		t.Fatalf("Operator commands %v, want %v", names, want)
 	}
 	run := func(cmd *cli.Command, dry bool) (int, envelope) {
@@ -324,6 +326,14 @@ func TestOperatorGuard(t *testing.T) {
 			args = append(args, "--dry-run")
 		}
 		return machine(t, args...)
+	}
+	// reason names the refusal a command owes an agent: a command of tier
+	// user is the user's own shell's alone, and the rest are the Operator's.
+	reason := func(cmd *cli.Command, want string) string {
+		if cmd.Tier == cli.TierUser {
+			return "user_only"
+		}
+		return want
 	}
 	refused := func(label, wantReason string, spare func(*cli.Command) bool) {
 		t.Helper()
@@ -336,12 +346,13 @@ func TestOperatorGuard(t *testing.T) {
 					continue
 				}
 				code, env := run(cmd, dry)
-				var reason any
+				var got any
 				if env.Error != nil {
-					reason = env.Error.Details["reason"]
+					got = env.Error.Details["reason"]
 				}
-				if code != 6 || env.code() != "guard_denied" || reason != wantReason {
-					t.Errorf("%s: %s (dry %v): exit %d %q reason %v, want 6 guard_denied %s", label, cmd.Name(), dry, code, env.code(), reason, wantReason)
+				want := reason(cmd, wantReason)
+				if code != 6 || env.code() != "guard_denied" || got != want {
+					t.Errorf("%s: %s (dry %v): exit %d %q reason %v, want 6 guard_denied %s", label, cmd.Name(), dry, code, env.code(), got, want)
 				}
 			}
 		}
@@ -349,10 +360,15 @@ func TestOperatorGuard(t *testing.T) {
 			t.Fatalf("%s: a refused command asked Rex or amq", label)
 		}
 	}
-	admitted := func(label string, only func(*cli.Command) bool) {
+	// admittedAs admits what an agent may run; the user's own shell runs the
+	// user's own settings too.
+	admittedAs := func(label string, shell bool, only func(*cli.Command) bool) {
 		t.Helper()
 		for _, cmd := range gated {
 			if only != nil && !only(cmd) {
+				continue
+			}
+			if cmd.Tier == cli.TierUser && !shell {
 				continue
 			}
 			// A change to the user's settings is tried dry.
@@ -362,20 +378,12 @@ func TestOperatorGuard(t *testing.T) {
 		}
 		os.Remove(marker)
 	}
-	for _, v := range []string{"delegated", "1"} {
-		t.Setenv("ME_LANE", v)
-		before := treeStat(t, os.Getenv("COREX_HOME"))
-		refused("ME_LANE="+v, "delegated", nil)
-		if after := treeStat(t, os.Getenv("COREX_HOME")); !slices.Equal(before, after) {
-			t.Errorf("ME_LANE=%s: a refused run changed the state directory:\nbefore %q\nafter  %q", v, before, after)
-		}
-		// These reach their caller lookup (no Rex pane here), not the guard.
-		check(t, []want{
-			{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b"}, 5, "failed_precondition"},
-			{[]string{"agent", "summon", "reviewer", "--subject", "s", "--body", "b", "--asked", "review it"}, 5, "failed_precondition"},
-		})
-		t.Setenv("ME_LANE", "")
-	}
+	admitted := func(label string, only func(*cli.Command) bool) { t.Helper(); admittedAs(label, false, only) }
+	// These reach their caller lookup (no Rex pane here), not the guard.
+	check(t, []want{
+		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b"}, 5, "failed_precondition"},
+		{[]string{"agent", "summon", "reviewer", "--subject", "s", "--body", "b", "--asked", "review it"}, 5, "failed_precondition"},
+	})
 	// Past the gate, an approval still refuses a harness corex has no record
 	// of, which the shell running this test may be under: TestApproverGuard.
 	notApprove := func(c *cli.Command) bool { return c.Name() != "epic amend approve" }
@@ -385,7 +393,7 @@ func TestOperatorGuard(t *testing.T) {
 		admitted(v+" outside Rex", notApprove)
 		t.Setenv(v, "")
 	}
-	admitted("the user's shell", notApprove)
+	admittedAs("the user's shell", true, notApprove)
 
 	home := os.Getenv("COREX_HOME")
 	s := store.Store{P: store.Paths{Home: home}}
@@ -449,25 +457,16 @@ func TestOperatorGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("under a live agent", "operator_only", nil)
-	// The lane's marker buys an agent nothing.
-	t.Setenv("ME_LANE", "delegated")
-	refused("under a live agent, ME_LANE=delegated", "operator_only", nil)
-	inPane("block:worker")
-	refused("an Epic worker's pane, ME_LANE=delegated", "operator_only", member)
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "nested-claude-p")
-	refused("an unadopted session in a worker's pane, ME_LANE=delegated", "operator_only", nil)
 }
 
 // An approval (epic amend approve) refuses, before it asks Rex or amq
-// anything and dry run or not, a delegated run no record stands behind (any
-// non-empty ME_LANE, a misspelled one included), a harness session corex has
-// no record of, an Epic's agents, a personal agent recorded delegated, an
-// unadopted harness session in a personal agent's pane, and a process under a
-// live agent; --via changes none of that. The Operator gate refuses all of
-// them but the unrecorded harness session, which the approval itself does. A
-// live personal agent's pane passes, an inherited ME_LANE notwithstanding,
-// and so does a top-level agent of no role; the retired marker
-// AGY_UNATTENDED is read by no rule.
+// anything and dry run or not, a harness session corex has no record of, an
+// Epic's agents, a personal agent whose record an earlier version marked
+// delegated, an unadopted harness session in a personal agent's pane, and a
+// process under a live agent. The Operator gate refuses all of them but the
+// unrecorded harness session, which the approval itself does. A live personal
+// agent's pane passes, and so does a top-level agent of no role; the retired
+// marker AGY_UNATTENDED is read by no rule.
 func TestApproverGuard(t *testing.T) {
 	isolate(t)
 	marker := filepath.Join(t.TempDir(), "touched")
@@ -481,7 +480,6 @@ func TestApproverGuard(t *testing.T) {
 	runs := [][]string{
 		{"epic", "amend", "approve", "am-1", "--expected-sha256", sha, "--asked", "yes"},
 		{"epic", "amend", "approve", "am-1", "--expected-sha256", sha, "--asked", "yes", "--dry-run"},
-		{"epic", "amend", "approve", "am-1", "--expected-sha256", sha, "--via", "her-weixin"},
 	}
 	refused := func(label, wantReason string) {
 		t.Helper()
@@ -508,11 +506,6 @@ func TestApproverGuard(t *testing.T) {
 		}
 		os.Remove(marker)
 	}
-	for _, v := range []string{"delegated", "1"} {
-		t.Setenv("ME_LANE", v)
-		refused("an unrecorded caller with ME_LANE="+v, "delegated")
-		t.Setenv("ME_LANE", "")
-	}
 	for _, v := range []string{"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"} {
 		t.Setenv(v, "a-desktop-session")
 		refused(v+" outside Rex", "operator_only")
@@ -532,7 +525,7 @@ func TestApproverGuard(t *testing.T) {
 		{Handle: "codex-04", Kind: core.Codex, Role: "reviewer", BlockID: "block:member"},
 		{Handle: "codex-05", Kind: core.Codex, BlockID: "block:solo", SessionID: "session:solo"},
 		{Handle: "claude-06", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:personal", SessionID: "session:hub"},
-		{Handle: "claude-07", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:personal-delegated", SessionID: "session:hub", Delegated: true},
+		{Handle: "claude-07", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:personal-delegated", SessionID: "session:hub"},
 	} {
 		a.Server, a.WindowID, a.AgentPID = "unix:///t.sock", "window:1", exitedPID
 		if a.SessionID == "" {
@@ -548,16 +541,14 @@ func TestApproverGuard(t *testing.T) {
 	refused("an Epic member", "operator_only")
 	runInPane(t, s, "block:solo")
 	admitted("a top-level agent of no role")
+	retireDelegated(t, os.Getenv("COREX_HOME"), "claude-07")
 	runInPane(t, s, "block:personal-delegated")
-	refused("a personal agent recorded delegated", "delegated")
+	refused("a personal agent whose record says delegated", "delegated")
 	runInPane(t, s, "block:personal")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "nested-unadopted")
 	refused("an unadopted harness session in a personal agent's pane", "operator_only")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	admitted("a personal agent's pane")
-	t.Setenv("ME_LANE", "delegated")
-	admitted("a personal agent's pane that inherited ME_LANE=delegated")
-	t.Setenv("ME_LANE", "")
 	t.Setenv("AGY_UNATTENDED", "1")
 	admitted("a personal agent's pane with the retired AGY_UNATTENDED")
 	t.Setenv("AGY_UNATTENDED", "")
@@ -1392,10 +1383,12 @@ func TestMutatingCommandsAcceptInputJSON(t *testing.T) {
 		t.Setenv(v, "")
 	}
 
-	// Guards still block --input invocations before execution.
-	t.Setenv("ME_LANE", "delegated")
+	// Guards still block --input invocations before execution: a harness
+	// session no hook adopted runs no Operator command.
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "a-desktop-session")
 	r = invoke(t, `{"session":"`+sid+`","body":"hello","dry-run":true}`, "hub", "send", "--input", "-")
 	if env := decode(t, nil, r); r.code != 6 || env.code() != "guard_denied" {
-		t.Errorf("hub send --input - delegated: exit %d %q, want 6 guard_denied", r.code, env.code())
+		t.Errorf("hub send --input - from an unadopted harness session: exit %d %q, want 6 guard_denied", r.code, env.code())
 	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 }

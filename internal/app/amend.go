@@ -717,20 +717,16 @@ func fenced(s string) string {
 }
 
 // ApproveRequest is `epic amend approve am-N`: the proposal, its
-// proposal_sha256 as the approver saw it, the user's words (Asked), the
-// bridge's label (Via, "her-weixin" or ""), and an op id.
+// proposal_sha256 as the approver saw it, the user's words (Asked), and an
+// op id.
 type ApproveRequest struct {
 	Hub            string
 	AmID           string
 	ExpectedSHA256 string
 	Asked          string
-	Via            string
 	OpID           string
 	DryRun         bool
 }
-
-// ViaHerWeixin is the --via label of the WeChat bridge.
-const ViaHerWeixin = "her-weixin"
 
 // ApproveResult is the approval's receipt: the revision it made, the
 // proposal as proposed (its proposer and words), and the approval apart
@@ -777,11 +773,9 @@ type LeadNotice struct {
 // why it may not approve: an approval is the record of the user's yes, so it
 // comes from the user, or from an agent on record that passes their words.
 //
-//   - The user (Operator.User): human_gate, or with --via her-weixin, the
-//     WeChat bridge's label, owner_challenge.
+//   - The user (Operator.User): human_gate.
 //   - An agent on record, with --asked: attended_personal for a personal
-//     agent, interactive_agent for a standalone one. It approves as itself, so
-//     --via is refused.
+//     agent, interactive_agent for a standalone one. It approves as itself.
 //   - A harness no hook adopted (a headless session, a Desktop app's agent) is
 //     refused: no record says whose words it passes, and no handle would name
 //     it.
@@ -789,26 +783,20 @@ type LeadNotice struct {
 // The caller chooses no route: the records and the process tree do.
 func approvalRoute(op Operator, r ApproveRequest) (string, error) {
 	switch {
-	case r.Via != "" && r.Via != ViaHerWeixin:
-		return "", fmt.Errorf("%w: --via is %q or nothing", ErrUsage, ViaHerWeixin)
-	case op.User() && r.Via == ViaHerWeixin:
-		return store.ApprovedOwnerChallenge, nil
 	case op.User():
 		return store.ApprovedHumanGate, nil
 	case op.Agent == nil:
 		return "", guardRefused(GuardOperatorOnly, approverHint, "this command runs in or under a %s session corex has no record of, and an amendment is approved by the user or by an agent on record", op.Harness)
-	case r.Via != "":
-		return "", fmt.Errorf("%w: --via labels the WeChat bridge's approval; %s approves as itself", ErrUsage, op.Agent.Handle)
 	case strings.TrimSpace(r.Asked) == "":
 		return "", fault.New(fault.ConfirmationRequired, "an agent approves an amendment only on the user's explicit words in this conversation (--asked \"<their words>\"), after showing them `epic amend show %s`", r.AmID).
 			WithCause(ErrRefused).With("reason", "asked_required")
-	case op.Personal():
+	case op.Seated():
 		return store.ApprovedAttendedPersonal, nil
 	}
 	return store.ApprovedInteractiveAgent, nil
 }
 
-const approverHint = "an amendment is approved by the user in a terminal of their own, by the WeChat bridge on their challenge reply, or on their words (--asked) by their personal agent or a top-level agent they started"
+const approverHint = "an amendment is approved by the user in a terminal of their own, or on their words (--asked) by their personal agent or a top-level agent they started"
 
 // ApproveAmendment approves the amendment r.AmID for the Operator that may
 // (approvalRoute): under LockEpicLifecycle it checks the proposal is

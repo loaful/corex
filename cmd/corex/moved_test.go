@@ -154,6 +154,10 @@ func sampleOf(k cli.Kind) string {
 		return "p2p/a__b"
 	case cli.KindSessionID:
 		return "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"
+	case cli.KindSHA256:
+		return strings.Repeat("0a", 32)
+	case cli.KindAmendID:
+		return "am-7"
 	}
 	return "x"
 }

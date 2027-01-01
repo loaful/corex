@@ -45,6 +45,10 @@ type Registry struct {
 	// (GuardOperatorOrMember); it returns a *fault.Error with code
 	// guard_denied.
 	OperatorGate func(getenv func(string) string, self core.SelfReads) error
+	// UserGate refuses a caller that is not the user's bare shell (no agent
+	// and no harness above it) to a command of tier TierUser: those are the
+	// user's alone. It returns a *fault.Error with code guard_denied.
+	UserGate func(getenv func(string) string) error
 	// OnGuardDenied, when set, observes a guard_denied refusal from
 	// OperatorGate and may adjust the returned fault's hint (preserving exit
 	// code, error code, and details.reason).
@@ -355,8 +359,17 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 		if r.OperatorGate == nil {
 			return p.Fail(fault.New(fault.Internal, "%s is guarded and no guard is configured", cmd.Name()))
 		}
-		if err := r.OperatorGate(ctx.Getenv, cmd.Guard.selfReads()); err != nil {
-			return r.guardFailed(ctx, cmd, in, err)
+		var gerr error
+		if cmd.Tier == TierUser {
+			if r.UserGate == nil {
+				return p.Fail(fault.New(fault.Internal, "%s is the user's alone and no user gate is configured", cmd.Name()))
+			}
+			gerr = r.UserGate(ctx.Getenv)
+		} else {
+			gerr = r.OperatorGate(ctx.Getenv, cmd.Guard.selfReads())
+		}
+		if gerr != nil {
+			return r.guardFailed(ctx, cmd, in, gerr)
 		}
 	}
 	if raw := in.Str("input"); raw != "" {

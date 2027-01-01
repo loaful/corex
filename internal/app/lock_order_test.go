@@ -70,9 +70,12 @@ var knownFlockSites = map[string]string{
 	"(" + repoModulePath + "/internal/store.Store).LockNextProjectKeeper": "desk_keeper_next",
 	"(" + repoModulePath + "/internal/store.Store).UpdateProjectOpening":  "desk_opening",
 	"(" + repoModulePath + "/internal/store.Store).LockConsult":           "consult",
-	"(" + repoModulePath + "/internal/store.Store).LockConsultOp":         "consult_op",
-	"(" + repoModulePath + "/internal/store.Paths).lockStateStamp":        "state_stamp",
-	"(" + repoModulePath + "/internal/app.Env).sweepIfDue":                "roster_sweep",
+	// A Hub's seats (its endpoints): a leaf, held for one read, change, and
+	// write of a seat record, and nothing else is taken inside it.
+	"(" + repoModulePath + "/internal/store.Store).LockSeats":      "seats",
+	"(" + repoModulePath + "/internal/store.Store).LockConsultOp":  "consult_op",
+	"(" + repoModulePath + "/internal/store.Paths).lockStateStamp": "state_stamp",
+	"(" + repoModulePath + "/internal/app.Env).sweepIfDue":         "roster_sweep",
 	// One delivery of an ACP session's messages at a time, across the
 	// processes that serve it: held over the Epic's open, a send, and a stop.
 	"(" + repoModulePath + "/internal/store.Store).LockACPDelivery":  "acp_delivery",
