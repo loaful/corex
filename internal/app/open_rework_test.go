@@ -436,7 +436,7 @@ func TestReworkFenceCommitPointAndFailedRelayRetry(t *testing.T) {
 }
 
 // Concurrent rework (SendToLead) and close (CloseEpicFor), and concurrent
-// amendment approval (ApproveAmendment) and close, serialize atomically under
+// amendment (Amend) and close, serialize atomically under
 // LockEpicLifecycle: at most one succeeds and the loser receives Conflict.
 func TestConcurrentReworkAndCloseAreAtomic(t *testing.T) {
 	ctx := context.Background()
@@ -483,14 +483,10 @@ func TestConcurrentReworkAndCloseAreAtomic(t *testing.T) {
 		}
 	})
 
-	t.Run("amend approve vs close", func(t *testing.T) {
+	t.Run("amend vs close", func(t *testing.T) {
 		for iter := range 12 {
 			e, personal, lead, closer := handBackWorld(t)
 			if _, _, err := recordPinned(e, lead, HandBackRequest{Body: "Done."}); err != nil {
-				t.Fatal(err)
-			}
-			prop, err := asPane(e, "block:me").ProposeAmendment(ctx, personal, AmendRequest{Session: "session:epic", Asked: "also cover Y", OpID: "am-race"})
-			if err != nil {
 				t.Fatal(err)
 			}
 			var wg sync.WaitGroup
@@ -500,7 +496,7 @@ func TestConcurrentReworkAndCloseAreAtomic(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				_, approveErr = asPane(e, "block:me").ApproveAmendment(ctx, personal, ApproveRequest{AmID: prop.AmID, ExpectedSHA256: prop.ProposalSHA256, Asked: "approve"})
+				_, approveErr = asPane(e, "block:me").Amend(ctx, personal, AmendRequest{Session: "session:epic", Asked: "also cover Y", BaseRevision: 1, OpID: "am-race"})
 			}()
 			go func() {
 				defer wg.Done()

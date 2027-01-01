@@ -30,7 +30,7 @@ func TestRecordGuardDeniedLeadAndMemberDedupeAndHint(t *testing.T) {
 		WithHint("an amendment is approved by the user's attended personal agent")
 
 	// Preview call updates hint for verified lead but keeps 0 rows.
-	prev := e.recordGuardDenied(ctx, "epic amend approve", true, leadEnv, baseErr)
+	prev := e.recordGuardDenied(ctx, "epic amend", true, leadEnv, baseErr)
 	if prev.Code != fault.GuardDenied || prev.Details["reason"] != GuardOperatorOnly || prev.Message != baseErr.Message {
 		t.Fatalf("preview modified refusal contract: %+v", prev)
 	}
@@ -42,7 +42,7 @@ func TestRecordGuardDeniedLeadAndMemberDedupeAndHint(t *testing.T) {
 	}
 
 	// Non-preview call keeps 1 guard_denied row and 0 rings (store-only).
-	got := e.recordGuardDenied(ctx, "epic amend approve", false, leadEnv, baseErr)
+	got := e.recordGuardDenied(ctx, "epic amend", false, leadEnv, baseErr)
 	if got.Code != fault.GuardDenied || got.Details["reason"] != GuardOperatorOnly || !strings.Contains(got.Hint, "corex epic attention") {
 		t.Fatalf("lead refusal = %+v", got)
 	}
@@ -52,7 +52,7 @@ func TestRecordGuardDeniedLeadAndMemberDedupeAndHint(t *testing.T) {
 	}
 
 	// Retry of the exact same command/reason dedupes to the same single row.
-	_ = e.recordGuardDenied(ctx, "epic amend approve", false, leadEnv, baseErr)
+	_ = e.recordGuardDenied(ctx, "epic amend", false, leadEnv, baseErr)
 	rows, rings := attentionRows(t, e, hub)
 	if len(rows) != 1 || rings != 0 {
 		t.Fatalf("after retry: %d rows, %d rings; want 1 and 0", len(rows), rings)
@@ -61,7 +61,7 @@ func TestRecordGuardDeniedLeadAndMemberDedupeAndHint(t *testing.T) {
 	if row.Kind != store.InboxAttention || row.Subject != attentionGuardDenied || row.By != "claude-01" || row.Epic != key.SessionID || row.GrantRevision != 1 {
 		t.Fatalf("row metadata = %+v", row)
 	}
-	for _, want := range []string{"claude-01", "lead of Epic " + key.SessionID, "operator_only", "`corex epic amend approve`", "grant r1"} {
+	for _, want := range []string{"claude-01", "lead of Epic " + key.SessionID, "operator_only", "`corex epic amend`", "grant r1"} {
 		if !strings.Contains(row.Body, want) {
 			t.Errorf("row body missing %q:\n%s", want, row.Body)
 		}
@@ -74,7 +74,7 @@ func TestRecordGuardDeniedLeadAndMemberDedupeAndHint(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, ringsAfterHandBack := attentionRows(t, e, hub)
-	_ = e.recordGuardDenied(ctx, "epic amend approve", false, leadEnv, baseErr)
+	_ = e.recordGuardDenied(ctx, "epic amend", false, leadEnv, baseErr)
 	if rows, rings := attentionRows(t, e, hub); len(rows) != 1 || rings != ringsAfterHandBack {
 		t.Fatalf("hand-back advanced guard_denied epoch or rang: %d rows, %d rings (baseline %d)", len(rows), rings, ringsAfterHandBack)
 	}
@@ -98,7 +98,7 @@ func TestRecordGuardDeniedLeadAndMemberDedupeAndHint(t *testing.T) {
 	}, e.Now()); err != nil {
 		t.Fatal(err)
 	}
-	_ = e.recordGuardDenied(ctx, "epic amend approve", false, leadEnv, baseErr)
+	_ = e.recordGuardDenied(ctx, "epic amend", false, leadEnv, baseErr)
 	if rows, _ := attentionRows(t, e, hub); len(rows) != 3 {
 		t.Fatalf("after external input: got %d rows, want 3", len(rows))
 	}
@@ -162,7 +162,7 @@ func TestRecordGuardDeniedRefusesUnverifiedPersonalHublessAndClosed(t *testing.T
 				ec := e
 				anc := tc.ancestors
 				ec.Ancestors = func() ([]proc, error) { return anc, nil }
-				got := ec.recordGuardDenied(ctx, "epic amend approve", false, tc.env, baseErr)
+				got := ec.recordGuardDenied(ctx, "epic amend", false, tc.env, baseErr)
 				if got.Hint != baseErr.Hint {
 					t.Fatalf("hint changed for %s: got %q, want %q", tc.name, got.Hint, baseErr.Hint)
 				}
@@ -178,7 +178,7 @@ func TestRecordGuardDeniedRefusesUnverifiedPersonalHublessAndClosed(t *testing.T
 		reacquire(t, e, "claude-01", func(l *store.Lease) {
 			l.Incarnation = store.Incarnation{PID: os.Getpid(), StartTime: selfStart(t) - 1}
 		})
-		got := e.recordGuardDenied(ctx, "epic amend approve", false, envOf(), baseErr)
+		got := e.recordGuardDenied(ctx, "epic amend", false, envOf(), baseErr)
 		if got.Hint != baseErr.Hint {
 			t.Fatalf("PID reuse changed hint: %q", got.Hint)
 		}
@@ -192,7 +192,7 @@ func TestRecordGuardDeniedRefusesUnverifiedPersonalHublessAndClosed(t *testing.T
 		if err := e.Store.MarkClosing(key.SessionID, store.Closing{At: e.Now()}); err != nil {
 			t.Fatal(err)
 		}
-		got := e.recordGuardDenied(ctx, "epic amend approve", false, envOf("CLAUDE_CODE_SESSION_ID", "s-lead"), baseErr)
+		got := e.recordGuardDenied(ctx, "epic amend", false, envOf("CLAUDE_CODE_SESSION_ID", "s-lead"), baseErr)
 		if !strings.Contains(got.Hint, "corex epic attention") {
 			t.Fatalf("fenced Epic lead hint = %q", got.Hint)
 		}
@@ -212,7 +212,7 @@ func TestRecordGuardDeniedRefusesUnverifiedPersonalHublessAndClosed(t *testing.T
 		for _, l := range links {
 			_, _ = e.Store.DeleteLink(l)
 		}
-		got := e.recordGuardDenied(ctx, "epic amend approve", false, envOf("CLAUDE_CODE_SESSION_ID", "s-lead"), baseErr)
+		got := e.recordGuardDenied(ctx, "epic amend", false, envOf("CLAUDE_CODE_SESSION_ID", "s-lead"), baseErr)
 		if got.Hint != baseErr.Hint {
 			t.Fatalf("hub-less Epic lead hint changed: got %q, want %q", got.Hint, baseErr.Hint)
 		}
@@ -228,7 +228,7 @@ func TestRecordGuardDeniedFailurePreservesIdenticalResponse(t *testing.T) {
 		WithCause(ErrRefused).With("reason", GuardOperatorOnly).WithHint("base hint")
 
 	okEnv, _, _ := leadAttentionWorld(t)
-	healthy := okEnv.recordGuardDenied(ctx, "epic amend approve", false, leadEnv, baseErr)
+	healthy := okEnv.recordGuardDenied(ctx, "epic amend", false, leadEnv, baseErr)
 
 	badEnv, _, badHub := leadAttentionWorld(t)
 	inboxPath := badEnv.Paths.HubInboxPath(badHub)
@@ -243,7 +243,7 @@ func TestRecordGuardDeniedFailurePreservesIdenticalResponse(t *testing.T) {
 	Diagnostics = &diag
 	defer func() { Diagnostics = prevDiag }()
 
-	failed := badEnv.recordGuardDenied(ctx, "epic amend approve", false, leadEnv, baseErr)
+	failed := badEnv.recordGuardDenied(ctx, "epic amend", false, leadEnv, baseErr)
 	if failed.Code != healthy.Code || failed.Message != healthy.Message || failed.Hint != healthy.Hint || failed.Details["reason"] != healthy.Details["reason"] {
 		t.Fatalf("failure response differed:\nhealthy=%+v\nfailed =%+v", healthy, failed)
 	}

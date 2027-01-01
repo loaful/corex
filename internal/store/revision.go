@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 // A running Epic's grant changes only through an amendment: an Operator
@@ -52,6 +54,10 @@ const (
 	// ApprovedHumanGate: any other caller with no agent and no harness above
 	// it, a plain shell.
 	ApprovedHumanGate = "human_gate"
+	// ApprovedControlPlane: no approval at all: the control plane amended the
+	// grant in one phase on the user's words (Revision.Approval is nil). It is
+	// what a RevisionLink.ApprovedVia reads for such a revision.
+	ApprovedControlPlane = "control_plane"
 )
 
 // States of an amendment.
@@ -91,6 +97,11 @@ type Amendment struct {
 	ContractSHA256 *string `json:"contract_sha256"`
 	SourceGoalPath *string `json:"source_goal_path"`
 	ProposalSHA256 string  `json:"proposal_sha256,omitempty"`
+	// DeltaKey names what the amendment asks for, normalised: a request on
+	// the same base with the same DeltaKey coalesces into this one. Empty for
+	// a proposal kept before it existed (and left out of the digest, so such
+	// records still verify).
+	DeltaKey string `json:"delta_key,omitempty"`
 }
 
 // Digest is the SHA-256 of a's fields but ProposalSHA256, as JSON.
@@ -141,6 +152,11 @@ type Supersedes struct {
 // ContractSHA256 its digest: the proposal's new contract, or the one before
 // it inherited, checked as it was copied; both nil when the grant has no
 // contract (the words are the whole grant).
+// Proposal is the record of the change itself: who relayed the user's words
+// (ProposedBy, ProposedRole), the words verbatim (Words), the releases, the
+// base it was made on, and its op id. Approval is the separate approval of a
+// proposal am-N, and nil for a revision the control plane amended in one
+// phase (then Proposal.AmID is ""): no approval is synthesised for it.
 type Revision struct {
 	Revision       int        `json:"revision"`
 	SessionID      string     `json:"session_id"`
@@ -148,16 +164,44 @@ type Revision struct {
 	Contract       *string    `json:"contract"`
 	ContractSHA256 *string    `json:"contract_sha256"`
 	Proposal       Amendment  `json:"proposal"`
-	Approval       Approval   `json:"approval"`
+	Approval       *Approval  `json:"approval"`
+}
+
+// Direct reports whether rec was amended in one phase by the control plane,
+// with no approval of a proposal (Approval nil).
+func (rec Revision) Direct() bool { return rec.Approval == nil }
+
+// At is when rec was made: its approval's time, or its proposal's for a
+// direct revision.
+func (rec Revision) At() time.Time {
+	if rec.Approval != nil {
+		return rec.Approval.ApprovedAt
+	}
+	return rec.Proposal.ProposedAt
+}
+
+// By is the handle recorded with rec's amendment: the approving agent for an
+// approval (nil for the user), the relayer for a direct revision (nil for the
+// user's own shell).
+func (rec Revision) By() *core.Handle {
+	if rec.Approval != nil {
+		return rec.Approval.ApprovedBy
+	}
+	if rec.Proposal.ProposedBy == core.UserHandle {
+		return nil
+	}
+	by := rec.Proposal.ProposedBy
+	return &by
 }
 
 // AmendOutcome is what became of an amendment: approved (as Revision),
 // dropped, or void (Reason says why). The first one written stands.
 type AmendOutcome struct {
-	State    string    `json:"state"`
-	At       time.Time `json:"at"`
-	Revision int       `json:"revision,omitempty"`
-	Reason   string    `json:"reason,omitempty"`
+	State    string      `json:"state"`
+	At       time.Time   `json:"at"`
+	Revision int         `json:"revision,omitempty"`
+	Reason   string      `json:"reason,omitempty"`
+	By       core.Handle `json:"by,omitempty"`
 }
 
 var amIDRe = regexp.MustCompile(`^am-([1-9][0-9]{0,8})$`)
@@ -194,6 +238,17 @@ func (p Paths) RevisionMarkdownPath(id string, k int) string {
 // RevisionGoalPath is the contract snapshot of revision k (>= 2).
 func (p Paths) RevisionGoalPath(id string, k int) string {
 	return filepath.Join(p.grantsDir(id), fmt.Sprintf("r%d.goal.md", k))
+}
+
+// grantNoticesDir holds the record of the pointer to each revision a lead
+// was sent.
+func (p Paths) grantNoticesDir(id string) string {
+	return filepath.Join(p.SessionDir(id), "grant-notices")
+}
+
+// GrantNoticePath is the record of the notice of revision k (>= 2).
+func (p Paths) GrantNoticePath(id string, k int) string {
+	return filepath.Join(p.grantNoticesDir(id), fmt.Sprintf("r%d.json", k))
 }
 
 // amendmentsDir holds session id's proposals made through the Hub
@@ -258,15 +313,99 @@ func (c GrantChain) RevisionOf(k int) *Revision {
 	return c.Links[k-1].Rec
 }
 
-// Approved is the revision that approved the amendment am of the Hub
-// directory hubDir, 0 for none.
-func (c GrantChain) Approved(hubDir, am string) int {
-	for _, l := range c.Links {
-		if l.Rec != nil && l.Rec.Proposal.AmID == am && l.Rec.Proposal.HubDir == hubDir {
-			return l.Revision
+// Verified reports whether the chain holds up to revision k: every link
+// from the opening to k verified, and k kept.
+func (c GrantChain) Verified(k int) bool {
+	if k < 1 || k > len(c.Links) {
+		return false
+	}
+	for i := 0; i < k; i++ {
+		if !c.Links[i].OK {
+			return false
 		}
 	}
-	return 0
+	return c.Links[k-1].Rec != nil || k == 1
+}
+
+// RequestDecision is what the verified grant chain says became of request a,
+// derived from the revision immediately after the base a was pinned on: a
+// later revision never substitutes its own delta for that one's. That
+// revision approves the request it answers (for an approval-form revision,
+// the one whose am id it carries; for a direct revision, the one whose delta
+// it carries on the same base), and every other request of that base is void
+// (stale_base). ok is false while no revision follows a's base, and while
+// the chain does not verify through that revision: a revision that does not
+// hold decides nothing.
+func (c GrantChain) RequestDecision(a Amendment) (state string, k int, at time.Time, ok bool) {
+	if a.BaseRevision <= 0 || a.BaseGrantSHA256 == "" {
+		return "", 0, time.Time{}, false
+	}
+	k = a.BaseRevision + 1
+	if !c.Verified(k) {
+		return "", 0, time.Time{}, false
+	}
+	rec := c.Links[k-1].Rec
+	k, at = rec.Revision, rec.At()
+	p := rec.Proposal
+	if rec.Supersedes.SHA256 != a.BaseGrantSHA256 {
+		return AmendVoid, k, at, true
+	}
+	if rec.Approval != nil {
+		if p.AmID != "" && p.AmID == a.AmID && p.HubDir == a.HubDir {
+			return AmendApproved, k, at, true
+		}
+		return AmendVoid, k, at, true
+	}
+	if a.DeltaKey != "" && p.DeltaKey == a.DeltaKey {
+		return AmendApproved, k, at, true
+	}
+	return AmendVoid, k, at, true
+}
+
+// GrantNotice is the delivery of the pointer to revision k a lead is sent,
+// kept so the revision is mailed once: Token is the delivery's own identity,
+// carried in the message's context, and MsgID is the message once amq has
+// given it an id. A record without MsgID is a delivery attempted and not
+// confirmed: a message carrying its Token is that delivery.
+type GrantNotice struct {
+	Revision int         `json:"revision"`
+	Lead     core.Handle `json:"lead"`
+	Token    string      `json:"token"`
+	MsgID    string      `json:"msg_id,omitempty"`
+	At       time.Time   `json:"at"`
+}
+
+// LockGrantNotice holds the notice of revision k of session id, so one
+// process delivers it at a time.
+func (s Store) LockGrantNotice(ctx context.Context, id string, k int) (func(), error) {
+	if k < 2 {
+		return nil, errors.New("a notice names a revision from 2 up")
+	}
+	if err := os.MkdirAll(s.P.grantNoticesDir(id), 0o700); err != nil {
+		return nil, err
+	}
+	return fsutil.Flock(ctx, s.P.GrantNoticePath(id, k)+".lock")
+}
+
+// PutGrantNotice keeps n as the notice of revision n.Revision of session id;
+// the caller holds LockGrantNotice for it.
+func (s Store) PutGrantNotice(id string, n GrantNotice) error {
+	if n.Revision < 2 || n.Token == "" {
+		return errors.New("a notice names a revision from 2 up and its delivery token")
+	}
+	n.At = n.At.UTC()
+	return writeJSON(s.P.GrantNoticePath(id, n.Revision), n)
+}
+
+// GrantNotice reads the notice of revision k of session id; ok is false when
+// none is kept.
+func (s Store) GrantNotice(id string, k int) (GrantNotice, bool, error) {
+	var n GrantNotice
+	ok, err := readJSON(s.P.GrantNoticePath(id, k), &n)
+	if err != nil {
+		return n, false, fmt.Errorf("the notice of r%d of %s: %w", k, id, err)
+	}
+	return n, ok, nil
 }
 
 // GrantChain reads session id's grant chain and checks each link; ok is
@@ -308,7 +447,10 @@ func (s Store) GrantChain(id string) (GrantChain, bool, error) {
 			if err := json.Unmarshal(rb, &rec); err != nil {
 				link.OK, link.Note = false, fmt.Sprintf("the record cannot be decoded: %v", err)
 			} else {
-				link.Rec, link.AmID, link.ApprovedVia = &rec, rec.Proposal.AmID, rec.Approval.ApprovedVia
+				link.Rec, link.AmID, link.ApprovedVia = &rec, rec.Proposal.AmID, ApprovedControlPlane
+				if rec.Approval != nil {
+					link.ApprovedVia = rec.Approval.ApprovedVia
+				}
 				link.Note = s.checkRevision(id, k, rec, prev)
 				link.OK = link.Note == ""
 			}
@@ -339,6 +481,10 @@ func (s Store) checkRevision(id string, k int, rec Revision, prev RevisionLink) 
 		return "its proposal was made on another base"
 	case rec.Proposal.ProposalSHA256 != rec.Proposal.Digest():
 		return "its proposal does not match its proposal_sha256"
+	case rec.Approval == nil && rec.Proposal.AmID != "":
+		return "it names a proposal and no approval"
+	case rec.Approval != nil && rec.Proposal.AmID == "":
+		return "it approves no proposal"
 	}
 	if (rec.Contract == nil) != (rec.ContractSHA256 == nil) {
 		return "it names a contract without a digest, or a digest without a contract"
@@ -453,11 +599,25 @@ func linkOrWriteOnce(from, path string, data []byte) error {
 // (which the chain reports broken) still renders, with "(none)" for the
 // missing one.
 func (rec Revision) Markdown() string {
-	p, a := rec.Proposal, rec.Approval
+	p := rec.Proposal
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Grant revision r%d for Epic session %s\n\n", rec.Revision, rec.SessionID)
 	fmt.Fprintf(&b, "- revision: %d\n", rec.Revision)
 	fmt.Fprintf(&b, "- supersedes: r%d %s (sha256 %s)\n", rec.Supersedes.Revision, rec.Supersedes.Path, rec.Supersedes.SHA256)
+	if rec.Approval == nil {
+		// A direct revision: the control plane amended the grant in one phase.
+		// Every kept revision is compared with this text byte for byte
+		// (checkRevision): reworded, it breaks each chain the user approved.
+		b.WriteString("- amendment: direct (the control plane amended the grant; no am-N)\n")
+		fmt.Fprintf(&b, "- relayed_by: %s (%s) at %s\n", p.ProposedBy, core.GrantRelayer(p.ProposedRole), p.ProposedAt.UTC().Format(time.RFC3339))
+		rec.markdownContract(&b)
+		b.WriteString("- recorded_by: corex (read-only; written once when the control plane amended the grant)\n\n")
+		b.WriteString("## The words with the amendment, relayed verbatim\n\n")
+		quote(&b, p.Words, "(none relayed with the amendment)")
+		rec.markdownRest(&b, p)
+		return b.String()
+	}
+	a := rec.Approval
 	fmt.Fprintf(&b, "- amendment: %s (proposal_sha256 %s)\n", p.AmID, p.ProposalSHA256)
 	fmt.Fprintf(&b, "- proposed_by: %s (%s) at %s\n", p.ProposedBy, core.GrantRelayer(p.ProposedRole), p.ProposedAt.UTC().Format(time.RFC3339))
 	fmt.Fprintf(&b, "- approved_via: %s\n", a.ApprovedVia)
@@ -469,11 +629,7 @@ func (rec Revision) Markdown() string {
 		b.WriteString("- approved_by: (none: a caller past the human gate)\n")
 	}
 	fmt.Fprintf(&b, "- approved_at: %s\n", a.ApprovedAt.UTC().Format(time.RFC3339))
-	if rec.Contract != nil || rec.ContractSHA256 != nil {
-		fmt.Fprintf(&b, "- contract: %s\n- contract_sha256: %s\n", orNone(deref(rec.Contract)), orNone(deref(rec.ContractSHA256)))
-	} else {
-		b.WriteString("- contract: (none)\n- contract_sha256: (none)\n")
-	}
+	rec.markdownContract(&b)
 	b.WriteString("- recorded_by: corex (read-only; written once when the amendment was approved)\n\n")
 	b.WriteString("## The words with the proposal, relayed verbatim\n\n")
 	quote(&b, p.Words, "(none relayed with the proposal)")
@@ -483,23 +639,39 @@ func (rec Revision) Markdown() string {
 	} else {
 		quote(&b, *a.ApprovedWords, "(none relayed with the approval)")
 	}
+	rec.markdownRest(&b, p)
+	return b.String()
+}
+
+// markdownContract is rec's contract and its digest as the two metadata
+// lines of its Markdown, "(none)" for a missing one.
+func (rec Revision) markdownContract(b *strings.Builder) {
+	if rec.Contract != nil || rec.ContractSHA256 != nil {
+		fmt.Fprintf(b, "- contract: %s\n- contract_sha256: %s\n", orNone(deref(rec.Contract)), orNone(deref(rec.ContractSHA256)))
+		return
+	}
+	b.WriteString("- contract: (none)\n- contract_sha256: (none)\n")
+}
+
+// markdownRest is the rest of a revision's Markdown after its words: its
+// releases and its contract.
+func (rec Revision) markdownRest(b *strings.Builder, p Amendment) {
 	b.WriteString("\n## Releases\n\n")
 	if len(p.Releases) == 0 {
 		b.WriteString("(none: no reserved action is released)\n")
 	}
 	for _, r := range p.Releases {
-		fmt.Fprintf(&b, "- %s = %s\n", r.Item, r.Target)
+		fmt.Fprintf(b, "- %s = %s\n", r.Item, r.Target)
 	}
 	b.WriteString("\n## Contract\n\n")
 	switch {
 	case rec.Contract == nil:
 		b.WriteString("(none: the words of the grant are the brief)\n")
 	case p.ContractSHA256 != nil:
-		fmt.Fprintf(&b, "Run the goal contract at %s, this revision's own snapshot of the new contract the amendment carried; its SHA-256 is %s.\n", *rec.Contract, orNone(deref(rec.ContractSHA256)))
+		fmt.Fprintf(b, "Run the goal contract at %s, this revision's own snapshot of the new contract the amendment carried; its SHA-256 is %s.\n", *rec.Contract, orNone(deref(rec.ContractSHA256)))
 	default:
-		fmt.Fprintf(&b, "Run the goal contract at %s, this revision's own snapshot of revision %d's contract, checked as it was copied; its SHA-256 is %s.\n", *rec.Contract, rec.Supersedes.Revision, orNone(deref(rec.ContractSHA256)))
+		fmt.Fprintf(b, "Run the goal contract at %s, this revision's own snapshot of revision %d's contract, checked as it was copied; its SHA-256 is %s.\n", *rec.Contract, rec.Supersedes.Revision, orNone(deref(rec.ContractSHA256)))
 	}
-	return b.String()
 }
 
 func quote(b *strings.Builder, text, none string) {
@@ -589,6 +761,60 @@ func (s Store) ReserveAmendment(hubDir, session, opID string) (string, error) {
 		}
 		return id, nil
 	}
+}
+
+// AmendmentOp binds a request's --op-id to the request kept for it: the
+// canonical am-N (another request's, when this one coalesced into it) and the
+// caller's own input. A replay of the same call answers that request; other
+// input under the op id is a conflict, whether or not the request is still
+// pending.
+type AmendmentOp struct {
+	OpID           string    `json:"op_id"`
+	AmID           string    `json:"am_id"`
+	SessionID      string    `json:"session_id"`
+	Words          string    `json:"words"`
+	Releases       []Release `json:"releases"`
+	ContractSHA256 *string   `json:"contract_sha256"`
+	SourceGoalPath *string   `json:"source_goal_path"`
+}
+
+// amendOpDir holds the Hub's op id bindings, apart from the am-N index.
+func (p Paths) amendOpDir(hubDir string) string {
+	return filepath.Join(p.amendIndexDir(hubDir), "op")
+}
+
+func (p Paths) amendOpPath(hubDir, opID string) string {
+	return filepath.Join(p.amendOpDir(hubDir), ContractDigest([]byte(opID))+".json")
+}
+
+// PutAmendmentOp binds op.OpID to op.AmID under its Hub, once: an op id
+// already bound keeps its first request.
+func (s Store) PutAmendmentOp(hubDir string, op AmendmentOp) error {
+	if hubDir == "" || op.OpID == "" || op.AmID == "" || op.SessionID == "" {
+		return errors.New("an op binding needs its Hub, its op id, its request, and its session")
+	}
+	if op.Releases == nil {
+		op.Releases = []Release{}
+	}
+	b, err := json.Marshal(op)
+	if err != nil {
+		return err
+	}
+	return writeOnce(s.P.amendOpPath(hubDir, op.OpID), append(b, '\n'))
+}
+
+// AmendmentOpFor reads the binding of opID under hubDir; ok is false when
+// none is kept.
+func (s Store) AmendmentOpFor(hubDir, opID string) (AmendmentOp, bool, error) {
+	var op AmendmentOp
+	if opID == "" {
+		return op, false, nil
+	}
+	ok, err := readJSON(s.P.amendOpPath(hubDir, opID), &op)
+	if err != nil {
+		return op, false, fmt.Errorf("the op binding %s: %w", opID, err)
+	}
+	return op, ok && op.OpID == opID, nil
 }
 
 // PutAmendment keeps a as its session's proposal, with goal its --goal

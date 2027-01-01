@@ -89,18 +89,24 @@ func (w openingWork) server() string {
 }
 
 // callsFor is the project whose Coordinator x asks something of: a message that
-// wants an answer, or a hand-back, an attention entry, or a question of an open
-// Epic of the project. ok is false for every other entry, which opens nobody.
+// wants an answer, a hand-back, an attention entry, a question of an open Epic
+// of the project, or the control plane's revision of its grant (a revision
+// edge: the Coordinator reads the head and passes it on). ok is false for
+// every other entry, which opens nobody.
 func (e Env) callsFor(x store.HubInboxEntry) (d core.Project, ok bool, err error) {
 	switch x.Kind {
 	case store.InboxMessage:
 		d = messageOwner(x).Project
 		return d, !d.IsZero() && x.InReplyTo == 0 && !x.Informs, nil
+	case store.InboxAmendment:
+		if x.AmendState != store.AmendApproved || x.GrantRevision <= 0 {
+			return d, false, nil
+		}
 	case store.InboxHandBack, store.InboxAttention:
+		if b, _ := hubBell(x.Kind, x.Subject, x.AmendState); b != bellRing || isAnswer(x) || e.ringSuppression(x) != "" {
+			return d, false, nil
+		}
 	default:
-		return d, false, nil
-	}
-	if b, _ := hubBell(x.Kind, x.Subject, x.AmendState); b != bellRing || isAnswer(x) || e.ringSuppression(x) != "" {
 		return d, false, nil
 	}
 	if st, err := e.epicStateOf(x.Epic); err != nil || st != epicOpen {

@@ -63,7 +63,7 @@ func TestAgentProcessFence(t *testing.T) {
 	}
 
 	// Run a child shell whose PID we register in the per-UID agent registry with
-	// its real start time, then run a change, a read, and an approval with env -i and empty COREX_HOME.
+	// its real start time, then run a change, a read, and an amendment with env -i and empty COREX_HOME.
 	results := filepath.Join(scratch, "results")
 	probe := filepath.Join(scratch, "probe.sh")
 	script := `#!/bin/sh
@@ -83,7 +83,7 @@ run() {
 
 run change "` + bin + `" hub add "` + markerHub + `" --json
 run read "` + bin + `" epic amend list --hub "` + fakeHome + `" --json
-run approver "` + bin + `" epic amend approve am-1 --expected-sha256 ` + strings.Repeat("a", 64) + ` --json
+run amend "` + bin + `" epic amend session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --asked x --base-revision 1 --json
 `
 	if err := os.WriteFile(probe, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -112,7 +112,7 @@ run approver "` + bin + `" epic amend approve am-1 --expected-sha256 ` + strings
 
 // A harness a script runtime hosts (`node …/pi`), which corex has no record
 // of, is found by its argv in the real process table: it is an agent, and
-// neither the user's own settings nor an approval is its to make.
+// neither the user's own settings nor an amendment is its to make.
 func TestNodeHostedHarnessApprovesNothing(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the adapter")
@@ -150,10 +150,10 @@ process.exit(r.status === null ? 1 : r.status);
 	if err == nil || cmd.ProcessState.ExitCode() != 6 || !strings.Contains(string(out), `"reason":"`+app.GuardUserOnly+`"`) {
 		t.Errorf("node pi changing a setting: %v %s", err, out)
 	}
-	cmd = exec.Command(node, pi, "epic", "amend", "approve", "am-1", "--expected-sha256", strings.Repeat("a", 64), "--hub", scratch, "--json")
+	cmd = exec.Command(node, pi, "epic", "amend", "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3", "--asked", "x", "--base-revision", "1", "--hub", scratch, "--json")
 	out, err = cmd.CombinedOutput()
 	if err == nil || cmd.ProcessState.ExitCode() != 6 || !strings.Contains(string(out), `"reason":"`+app.GuardOperatorOnly+`"`) {
-		t.Errorf("node pi approving: %v %s", err, out)
+		t.Errorf("node pi amending: %v %s", err, out)
 	}
 }
 

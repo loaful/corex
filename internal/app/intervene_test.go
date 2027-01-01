@@ -336,7 +336,16 @@ func TestHandBackAndAmendmentInterventionsResolveByTheirOwnObject(t *testing.T) 
 		t.Fatalf("the second hand-back: %+v", h2)
 	}
 
-	a := store.Amendment{AmID: "am-1", SessionID: session, HubDir: hub, BaseRevision: 1, Words: "also cover logout", ProposedAt: at.Add(2 * time.Minute)}.Sealed()
+	if _, err := e.Store.PutGrant(store.Grant{Asked: "go", RelayedBy: "claude-09", RelayedRole: core.GrantRolePersonal, RelayedAt: at, SessionID: session}); err != nil {
+		t.Fatal(err)
+	}
+	chain, _, err := e.Store.GrantChain(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := chain.Head()
+	a := store.Amendment{AmID: "am-1", SessionID: session, HubDir: hub, BaseRevision: head.Revision, BaseGrantSHA256: head.SHA256,
+		Words: "also cover logout", ProposedAt: at.Add(2 * time.Minute)}.Sealed()
 	if err := e.Store.PutAmendment(a, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -347,19 +356,11 @@ func TestHandBackAndAmendmentInterventionsResolveByTheirOwnObject(t *testing.T) 
 	if x := interventionOf(t, e, session, store.InterventionAmendment, occ); x.Status != store.InterventionOpen || x.AmendID != "am-1" {
 		t.Fatalf("the proposed amendment: %+v", x)
 	}
-	if _, err := e.Store.PutGrant(store.Grant{Asked: "go", RelayedBy: "claude-09", RelayedRole: core.GrantRolePersonal, RelayedAt: at, SessionID: session}); err != nil {
-		t.Fatal(err)
-	}
-	chain, _, err := e.Store.GrantChain(session)
-	if err != nil {
-		t.Fatal(err)
-	}
-	head := chain.Head()
 	if err := e.Store.PutRevision(store.Revision{
 		Revision: 2, SessionID: session,
 		Supersedes: store.Supersedes{Revision: head.Revision, Path: head.Path, SHA256: head.SHA256},
 		Proposal:   a,
-		Approval:   store.Approval{ApprovedVia: store.ApprovedHumanGate, ApprovedAt: at.Add(3 * time.Minute)},
+		Approval:   &store.Approval{ApprovedVia: store.ApprovedHumanGate, ApprovedAt: at.Add(3 * time.Minute)},
 	}, nil, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -2020,8 +2021,9 @@ func TestTwoHubAmendmentsKeepIndependentWaits(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	a := proposeOK(t, e, userEnv, AmendRequest{Hub: hubA, Asked: "from hub A", OpID: "op-a"})
-	b := proposeOK(t, e, userEnv, AmendRequest{Hub: hubB, Asked: "from hub B", OpID: "op-b"})
+	lead := requester(t, e)
+	a := askOK(t, e, lead, AmendRequest{Hub: hubA, Asked: "from hub A", OpID: "op-a"})
+	b := askOK(t, e, lead, AmendRequest{Hub: hubB, Asked: "from hub B", OpID: "op-b"})
 	if a.AmID != "am-1" || b.AmID != "am-1" {
 		t.Fatalf("expected Hub-local am-1 in both Hubs: %+v %+v", a, b)
 	}
@@ -2049,7 +2051,7 @@ func TestAmendmentOutcomeReconcilesAfterProjectionCrash(t *testing.T) {
 	e, hub, _ := amendWorld(t)
 	ctx := context.Background()
 	hubKey := core.NewHubKey(fakeServer, hub)
-	a := proposeOK(t, e, userEnv, AmendRequest{Hub: hub, Asked: "add scope", OpID: "op-crash"})
+	a := askOK(t, e, requester(t, e), AmendRequest{Hub: hub, Asked: "add scope", OpID: "op-crash"})
 	if waits, err := e.openWaits(hub, "session:e"); err != nil || len(waits) != 1 {
 		t.Fatalf("before crash: waits=%+v err=%v", waits, err)
 	}
@@ -2221,7 +2223,7 @@ func TestLegacyGrantMetadataBackfillsWithJournalEvent(t *testing.T) {
 		Revision: 2, SessionID: key.SessionID,
 		Supersedes: store.Supersedes{Revision: head.Revision, Path: head.Path, SHA256: head.SHA256},
 		Proposal:   a,
-		Approval:   store.Approval{ApprovedVia: store.ApprovedHumanGate, ApprovedAt: e.Now().Add(2 * time.Minute)},
+		Approval:   &store.Approval{ApprovedVia: store.ApprovedHumanGate, ApprovedAt: e.Now().Add(2 * time.Minute)},
 	}, nil, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -2235,8 +2237,8 @@ func TestLegacyGrantMetadataBackfillsWithJournalEvent(t *testing.T) {
 	}
 }
 
-// S1-3 (Round 2): Crashing right after PutRevision(r2) — before recordApproved
-// and voidSiblings — leaves both the approved amendment and its r1 sibling
+// S1-3 (Round 2): Crashing right after PutRevision(r2) — before noteRevision
+// and resolveRequests — leaves both the approved amendment and its r1 sibling
 // unprojected. Even if lifecycle.json also requires reconciliation first,
 // projectLifecycle never publishes GrantRevision=2 ahead of settling
 // amendments, and sweepHub's reconcileAmendments advances GrantRevision to 2
@@ -2249,10 +2251,11 @@ func TestPutRevisionCrashRecoverySettlesApprovedAndSiblingsTogether(t *testing.T
 	if err := e.Store.PutLink(core.Link{Hub: core.NewHubKey(fakeServer, hubB), Epic: core.SessionKey{Server: fakeServer, SessionID: "session:e"}}); err != nil {
 		t.Fatal(err)
 	}
-	pA := proposeOK(t, e, userEnv, AmendRequest{Hub: hubA, Asked: "approve A", OpID: "op-a"})
-	pB := proposeOK(t, e, userEnv, AmendRequest{Hub: hubB, Asked: "sibling B", OpID: "op-b"})
+	lead := requester(t, e)
+	pA := askOK(t, e, lead, AmendRequest{Hub: hubA, Asked: "approve A", OpID: "op-a"})
+	pB := askOK(t, e, lead, AmendRequest{Hub: hubB, Asked: "sibling B", OpID: "op-b"})
 
-	// Simulate crash right after PutRevision(r2) for pA before recordApproved/voidSiblings,
+	// Simulate crash right after PutRevision(r2) for pA before noteRevision/resolveRequests,
 	// and also dirty lifecycle.json so projectLifecycle runs before reconcileAmendments.
 	chain, _, err := e.Store.GrantChain("session:e")
 	if err != nil {
@@ -2267,7 +2270,7 @@ func TestPutRevisionCrashRecoverySettlesApprovedAndSiblingsTogether(t *testing.T
 		Revision: 2, SessionID: "session:e",
 		Supersedes: store.Supersedes{Revision: head.Revision, Path: head.Path, SHA256: head.SHA256},
 		Proposal:   aA,
-		Approval:   store.Approval{ApprovedVia: store.ApprovedHumanGate, ApprovedAt: e.Now().Add(time.Minute)},
+		Approval:   &store.Approval{ApprovedVia: store.ApprovedHumanGate, ApprovedAt: e.Now().Add(time.Minute)},
 	}, nil, ""); err != nil {
 		t.Fatal(err)
 	}

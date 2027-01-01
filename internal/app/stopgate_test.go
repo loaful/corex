@@ -548,18 +548,31 @@ func TestStopGatePreventedByLaterOperatorOrAmendmentOrStaleGrant(t *testing.T) {
 		fx.handBack(t, HandBackRequest{Body: "Blocked on me: r1 report"})
 		_, _ = fx.hook(t, EventStop, HookInput{PromptID: "p1", StopHookActive: false})
 
-		// Propose an amendment (NOT approved yet): must NOT block Stop gate!
-		prop := proposeOK(t, fx.env, userEnv, AmendRequest{
+		// The lead asks for an amendment (a request, not a revision): it
+		// must NOT block the Stop gate.
+		anc := fx.env.Ancestors
+		fx.env.Ancestors = func() ([]proc, error) {
+			return []proc{{PID: fakePID + 9001}, {PID: fakePID + 9002, Name: "codex"}}, nil
+		}
+		_, rerr := fx.env.Amend(context.Background(), userEnv, AmendRequest{
 			Session: "session:e", Hub: fx.hub, Asked: "allow extra step", OpID: "am-prop-1",
 		})
+		fx.env.Ancestors = anc
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
 		_, outProposed := fx.hook(t, EventStop, HookInput{PromptID: "p1", StopHookActive: true})
 		assertContinueFalse(t, outProposed, "corex: hand-back 1 recorded at grant r1; the run waits on the Hub")
 
-		// Approve amendment -> creates grant r2 and writes approved amendment inbox row.
+		// The control plane amends -> grant r2, and the approved revision's
+		// inbox row.
 		fx.hook(t, EventPrompt, HookInput{PromptID: "p2"})
-		ap, err := approve(fx.env, userEnv, prop, "approved r2")
+		ap, err := fx.env.Amend(context.Background(), userEnv, AmendRequest{Session: "session:e", Hub: fx.hub, Asked: "approved r2", BaseRevision: 1, OpID: "am-r2"})
 		if err != nil {
-			t.Fatalf("approve: %v", err)
+			t.Fatalf("amend: %v", err)
+		}
+		if ap.Revision != 2 || ap.Mode != AmendCommitted {
+			t.Fatalf("amend: %+v", ap)
 		}
 		// Drain the grant r2 notice mail sent to claude-01 so only grant/inbox rules are under test.
 		ids, _ := amq.Unread(fx.env.Paths.Root(), "claude-01")

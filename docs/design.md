@@ -3751,55 +3751,82 @@ reason there.
 ### Amending a grant
 
 A running Epic's grant changes only through an amendment (`app/amend.go`,
-`store/revision.go`); mail steers within it and never widens it. An
-Operator proposes one (`epic amend <session> --goal F | --release
-"<item>=<target>" --asked W [--op-id ID]`; without an op id the proposal is
-new, named by a fresh `auto:<hex>` the result returns): a replacement contract must have
-GOAL and DONE WHEN and name the contract it replaces in `supersedes:`, and
-its bytes are snapshotted at once. The proposal is `am-N`, numbered per Hub,
-stored under its Hub's directory hash, immutable, and named by its
-`proposal_sha256`. Approving it (`epic amend approve am-N --expected-sha256
-H --asked W`) notarizes the next revision
-`grants/r<K>.json` (with its `.md` and its contract snapshot `.goal.md`),
-chained to the one before by digest, and mails the lead a pointer. All of it
-runs under `epic-lifecycle.lock`, so it is ordered with open, hand-back, and
-close: the first approval on a base commits and voids the others
-(`stale_base`), and a proposal or approval after a close began
-(`closing.json`, written before the kill) is refused `epic_closed`; a close
-voids every pending proposal. Every reader of the grant (`epic grant`,
-`epic show`, `epic list`, the cockpit, the lead's start notice and
-receipt) names the head revision; `epic grant` also reports whether the
-chain verifies (`chain_ok`), and a chain that does not makes the start
-receipt incomplete.
+`store/revision.go`); mail steers within it and never widens it. One command,
+`epic amend <session> [--goal F] [--asked W] [--release "<item>=<target>"]
+[--base-revision N] [--op-id ID]`, and who runs it decides what it does. The
+seat is derived (`Authorize`, `CapEpicAmend`), never a role's name.
 
-An approval is the record of the user's yes, so the Operator that makes it
-decides how it is kept, and the caller chooses nothing (`approvalRoute`):
+The control plane amends in one phase: the user's own shell, a seat of the
+Hub (a personal agent's pane linked to it, or a registered endpoint), or the
+Coordinator that holds the project. It reads the head, and passes it back as
+`--base-revision N`: under `epic-lifecycle.lock` a head that moved is refused
+`stale_base` with nothing recorded, the contract is checked (`contract_drift`
+when a words-only revision's contract moved), and the next revision
+`grants/r<K>.json` (with its `.md` and its contract snapshot `.goal.md`) is
+notarized, chained to the one before by digest, with no `Approval`: the
+chain's link says `approved_via: control_plane`. The revision records who
+relayed the user's words (`relayed_by`, the seat) and the words verbatim; the
+Hub's inbox keeps it as an external input of the Epic
+(`amendment:<session>:r<K>:approved`), and the lead is mailed a pointer to the
+head as the lead reads it ("r<K> or later; read the current head"), never an
+instruction to use the revision that triggered it. A revision's notice is
+delivered once: its record (`grant-notices/r<K>.json`) carries the delivery
+token the message carries, a sender that does not know whether amq took the
+message finds it under that token in the lead's own mailbox (every box of it:
+the lead addresses the notice to itself, and amq may deliver into the inbox
+before it writes the outbox copy), and a lock on the record keeps two senders
+from mailing it twice. A mailbox that cannot be read is no proof of absence,
+so the notice is not sent again on that answer. A revision the grant has
+moved past sends no notice.
+No request `am-N` is made. A replacement contract must have GOAL and DONE WHEN
+and name the contract it replaces in `supersedes:`, and its bytes are
+snapshotted at once. Its sections are GOAL, CONTEXT, OUTPUT, BOUNDARIES, and
+DONE WHEN; the deliverable is declared as `OUTPUT: <artifact|commit|branch|
+review> [base <full-ref>]`, and a `SCOPE:` or `MODE:` line is refused with
+the line it becomes.
 
-| Operator | `approved_via` | Needs |
-|---|---|---|
-| the user: a shell, or a program they run, with no agent and no harness above it | `human_gate` | |
-| a personal agent, or an endpoint's seat | `attended_personal` | `--asked` |
-| a top-level agent of no role | `interactive_agent` | `--asked` |
-| a harness corex has no record of | refused, `guard_denied` (`operator_only`) | |
+Any other admitted Operator only asks: the same command, from a caller that is
+no seat of the Hub, keeps a request `am-N` in the Hub (numbered per Hub,
+stored under its Hub's directory hash, immutable, named by its
+`proposal_sha256`), which grants nothing. Requests on one base that ask for
+the same change (the contract's normalised digest, its releases, and its
+words) coalesce into one, and the request rings the Hub once; the coalesced
+caller's op id is bound to the request it joined, so replaying it answers that
+request and other input under it is `op_id_reused`. What became of a request
+is one decision, `requestDecision`: a recorded outcome stands (it is written
+once and never changes), and until one is recorded the verified revision
+immediately after the base the request was pinned on decides it (an approval
+revision names its `am-N`, a direct revision answers the one request whose
+delta it carries, the rest of that base are void `stale_base`); a revision
+that does not verify, or a later revision, decides nothing. The commit, the
+sweep, a close, a drop and a replay all record that decision the same way
+(`recordRequest`: the outcome, then the Hub inbox row, each once), and the
+projection of Epic state reads it too. A request or a
+revision after a close began (`closing.json`, written before the kill) is
+refused `epic_closed`; a close voids every pending request. `epic amend
+list|show|drop` read and drop requests.
 
-`--asked` alone cannot let the last row in: an unattended engine could pass
-any words, and no handle would say who did. This is a condition of the one
-command, not another gate.
-`Revision.Markdown()` still says "(none: a caller past the human gate)" for an
-approval of the user's own: the chain compares every kept revision with that
-text byte for byte, so rewording it would break each chain the user approved.
+Every reader of the grant (`epic grant`, `epic show`, `epic list`, the
+cockpit, the lead's start notice and receipt) names the head revision;
+`epic grant` also reports whether the chain verifies (`chain_ok`), and a chain
+that does not makes the start receipt incomplete. A revision kept by an
+earlier version carries its `Approval` and its route (`approved_via`,
+`approved_by`, `approved_words`), and `Revision.Markdown()` is compared with
+every kept revision byte for byte: rewording it would break each chain the
+user approved.
 
 `epic handback` refuses, before it records anything or rings the Hub, a
 hand-back declared against a revision below the head, or undeclared once the
 head is above r1 (`stale_grant`, naming the head's revision and digest).
-`epic close` refuses a hand-back an approval left below the head
-(`stale_hand_back`, which `--force` does not pass), and a hand-back the lifecycle lists but that was never
-stored (`hand_back_unpublished`). The check runs again in `finishClose`
-under the lock before the fence, so a keyed close retried after an approval
-is held to it too; past the fence a new hand-back is refused (`epic_closed`),
-so the one the close checked is the one it closes on. `formal/epic-lifecycle` (`EpicLifecycleGrant.cfg`) checks
-that the head only moves forward, one commit per base, a committed proposal
-is never void, and nothing commits after a close began.
+`epic close` refuses a hand-back an amendment left below the head
+(`stale_hand_back`, which `--force` does not pass), and a hand-back the
+lifecycle lists but that was never stored (`hand_back_unpublished`). The
+check runs again in `finishClose` under the lock before the fence, so a keyed
+close retried after an amendment is held to it too; past the fence a new
+hand-back is refused (`epic_closed`), so the one the close checked is the one
+it closes on. `formal/epic-lifecycle` (`EpicLifecycleGrant.cfg`) checks that
+the head only moves forward, one commit per base, a committed request is
+never void, and nothing commits after a close began.
 
 ### Stopping an Epic's work
 

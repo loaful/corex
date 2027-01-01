@@ -227,9 +227,13 @@ func TestTextViewsAreWired(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if code, env := machine(t, "epic", "amend", textSession, "--asked", "also cover logout", "--op-id", "op-1"); code != 0 {
+	// A harness session corex has no record of asks: the request am-1 is
+	// kept in the Hub and grants nothing.
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "a-desktop-session")
+	if code, env := machine(t, "epic", "amend", textSession, "--hub", hub, "--asked", "also cover logout", "--op-id", "op-1"); code != 0 {
 		t.Fatalf("propose: exit %d %+v", code, env.Error)
 	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	for _, c := range []struct {
 		args []string
 		text []string

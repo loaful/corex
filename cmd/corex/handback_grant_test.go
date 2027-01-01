@@ -26,7 +26,7 @@ func amendedEpicWorld(t *testing.T) (s store.Store, session, r2 string) {
 	p := store.Amendment{AmID: "am-1", SessionID: session, HubDir: hub, ProposedBy: "claude-09", OpID: "am-op-1", Words: words,
 		Releases: []store.Release{}, BaseRevision: 1, BaseGrantSHA256: r1.SHA256, ProposedAt: now}.Sealed()
 	rec := store.Revision{Revision: 2, SessionID: session, Supersedes: store.Supersedes{Revision: 1, Path: r1.Path, SHA256: r1.SHA256},
-		Proposal: p, Approval: store.Approval{ApprovedAt: now, ApprovedVia: "human", ApprovedWords: &words}}
+		Proposal: p, Approval: &store.Approval{ApprovedAt: now, ApprovedVia: "human", ApprovedWords: &words}}
 	if err := s.PutRevision(rec, nil, ""); err != nil {
 		t.Fatal(err)
 	}

@@ -121,14 +121,10 @@ func TestADeliveryClaimIsRefusedOnAHandBackBelowTheHead(t *testing.T) {
 	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: 2, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-0"}); codeOf(err) != fault.Conflict || reasonOf(err) != "hand_back_mismatch" {
 		t.Fatalf("a claim on another hand-back than the published one: %v", err)
 	}
-	p, err := asPane(e, "block:me").ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
-	if err != nil {
+	if _, err := asPane(e, "block:me").Amend(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1", BaseRevision: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := asPane(e, "block:me").ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
-		t.Fatal(err)
-	}
-	_, err = claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"})
+	_, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"})
 	if codeOf(err) != fault.Conflict || reasonOf(err) != "stale_hand_back" {
 		t.Fatalf("a claim on a hand-back below the grant head: %v", err)
 	}
@@ -283,11 +279,7 @@ func TestAnAmendmentVoidsTheDeliveryClaim(t *testing.T) {
 	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"}); err != nil {
 		t.Fatal(err)
 	}
-	p, err := asPane(e, "block:me").ProposeAmendment(ctx, personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := asPane(e, "block:me").ApproveAmendment(ctx, personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
+	if _, err := asPane(e, "block:me").Amend(ctx, personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1", BaseRevision: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if d := deliveryOf(t, e); d == nil || d.ClaimState != store.DeliveryVoided || d.PubInFlight {

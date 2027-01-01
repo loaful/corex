@@ -56,7 +56,9 @@ type GrantReceipt struct {
 	// Revision is the grant's head revision the receipt describes; 0 or 1
 	// is the opening grant. A later one was notarized when the amendment
 	// AmID, proposed by ProposedBy, was approved via ApprovedVia (by
-	// ApprovedBy, a personal agent, or no one named).
+	// ApprovedBy, a personal agent, or no one named). A revision with no
+	// AmID was amended by the control plane in one phase, on the words
+	// RelayedBy (of role RelayedRole) relayed at RelayedAt.
 	Revision    int
 	AmID        string
 	ProposedBy  Handle
@@ -99,6 +101,11 @@ func (r GrantReceipt) Withheld() GrantReceipt {
 func (r GrantReceipt) Render() string {
 	var b strings.Builder
 	switch {
+	case r.Revision > 1 && r.AmID == "":
+		fmt.Fprintf(&b, "Grant receipt (revision r%d, recorded by corex when the control plane amended the grant on the user's words; a record, not the user's signature):\n", r.Revision)
+		fmt.Fprintf(&b, "- revision: %d\n", r.Revision)
+		fmt.Fprintf(&b, "- relayed_by: %s (%s)\n", r.RelayedBy, GrantRelayer(r.RelayedRole))
+		fmt.Fprintf(&b, "- relayed_at: %s\n", r.RelayedAt.UTC().Format(time.RFC3339))
 	case r.Revision > 1:
 		fmt.Fprintf(&b, "Grant receipt (revision r%d, recorded by corex when amendment %s was approved; a record, not the user's signature):\n", r.Revision, r.AmID)
 		fmt.Fprintf(&b, "- revision: %d\n", r.Revision)

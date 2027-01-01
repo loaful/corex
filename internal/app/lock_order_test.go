@@ -53,9 +53,14 @@ var knownFlockSites = map[string]string{
 	"(" + repoModulePath + "/internal/store.Store).LockConsume":    "consume",
 	"(" + repoModulePath + "/internal/store.Store).UpdateTurn":     "turn",
 	"(" + repoModulePath + "/internal/store.Store).LockNotify":     "notify",
-	"(" + repoModulePath + "/internal/store.Store).LockView":       "view",
-	"(" + repoModulePath + "/internal/store.Store).AppendHubInbox": "hub_inbox",
-	"(" + repoModulePath + "/internal/store.Store).LockHubInboxOp": "hub_inbox_op",
+	// One delivery of a revision's notice to the Epic's lead at a time: held
+	// over the read of its delivery record, the send, and the record of the
+	// message amq gave it. Nothing but reads, the inbox's own leaf, and the
+	// send's provenance records are taken inside it.
+	"(" + repoModulePath + "/internal/store.Store).LockGrantNotice": "grant_notice",
+	"(" + repoModulePath + "/internal/store.Store).LockView":        "view",
+	"(" + repoModulePath + "/internal/store.Store).AppendHubInbox":  "hub_inbox",
+	"(" + repoModulePath + "/internal/store.Store).LockHubInboxOp":  "hub_inbox_op",
 	// A lock-free Hub inbox read try-locks inbox.lock (never waiting) to
 	// index a log that ran ahead of its index; like an append it holds the
 	// leaf for file I/O alone.

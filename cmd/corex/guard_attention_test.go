@@ -10,7 +10,7 @@ import (
 )
 
 // End-to-end CLI tests for registry guard_denied capture:
-//   - an Epic lead's `epic amend approve` still exits 6 (guard_denied / operator_only),
+//   - an Epic lead's `epic amend` still exits 6 (guard_denied / operator_only),
 //     touches neither COREX_REX nor COREX_AMQ, includes `corex epic attention` in its
 //     hint, keeps exactly 1 guard_denied row on retry, and never logs command arguments;
 //   - --dry-run and inline --input {"dry_run":true} keep nothing;
@@ -19,7 +19,7 @@ import (
 //     to tell its lead, but keeps no row (a refused read wakes no Hub), while its
 //     refused `trust grant` keeps 1;
 //   - an unwritable/corrupt inbox produces the exact same refusal envelope and empty warnings.
-func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
+func TestCLIGuardDeniedLeadAmendAndEpicShow(t *testing.T) {
 	sentinel := func(t *testing.T) string {
 		t.Helper()
 		marker := filepath.Join(t.TempDir(), "touched")
@@ -32,18 +32,18 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 		return marker
 	}
 
-	t.Run("lead epic amend approve exits 6, keeps 1 row on retry without args, no rex/amq", func(t *testing.T) {
+	t.Run("lead epic amend exits 6, keeps 1 row on retry without args, no rex/amq", func(t *testing.T) {
 		s, session, hub := epicAttentionWorld(t, "claude-01")
 		marker := sentinel(t)
 		t.Setenv("CLAUDE_CODE_SESSION_ID", "cli-lead")
 
-		sha := strings.Repeat("a1", 32)
-		secretArg := "SECRET_APPROVAL_WORDS_DO_NOT_RECORD"
+		base := "4242"
+		secretArg := "SECRET_AMEND_WORDS_DO_NOT_RECORD"
 
 		// Preview (--dry-run) keeps 0 rows.
-		code, dryEnv := machine(t, "epic", "amend", "approve", "am-7", "--expected-sha256", sha, "--asked", secretArg, "--dry-run")
+		code, dryEnv := machine(t, "epic", "amend", session, "--asked", secretArg, "--base-revision", base, "--dry-run")
 		if code != 6 || dryEnv.code() != "guard_denied" || dryEnv.Error.Details["reason"] != "operator_only" {
-			t.Fatalf("dry-run approve = exit %d %+v", code, dryEnv.Error)
+			t.Fatalf("dry-run amend = exit %d %+v", code, dryEnv.Error)
 		}
 		if !strings.Contains(dryEnv.Error.Hint, "corex epic attention") {
 			t.Fatalf("lead hint lacks corex epic attention: %q", dryEnv.Error.Hint)
@@ -62,8 +62,8 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 		}
 
 		// Live refusal + retry: both exit 6, keep exactly 1 row, zero arguments in body.
-		code1, env1 := machine(t, "epic", "amend", "approve", "am-7", "--expected-sha256", sha, "--asked", secretArg)
-		code2, env2 := machine(t, "epic", "amend", "approve", "am-7", "--expected-sha256", sha, "--asked", secretArg)
+		code1, env1 := machine(t, "epic", "amend", session, "--asked", secretArg, "--base-revision", base)
+		code2, env2 := machine(t, "epic", "amend", session, "--asked", secretArg, "--base-revision", base)
 		for i, res := range []struct {
 			code int
 			env  envelope
@@ -87,10 +87,10 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 		if row.Kind != store.InboxAttention || row.Subject != "guard_denied" || row.By != "claude-01" || row.Epic != session {
 			t.Fatalf("row = %+v", row)
 		}
-		if !strings.Contains(row.Body, "`corex epic amend approve`") || !strings.Contains(row.Body, "operator_only") {
+		if !strings.Contains(row.Body, "`corex epic amend`") || !strings.Contains(row.Body, "operator_only") {
 			t.Fatalf("row body lacks command/reason: %s", row.Body)
 		}
-		for _, forbidden := range []string{"am-7", sha, secretArg} {
+		for _, forbidden := range []string{base, secretArg} {
 			if strings.Contains(row.Body, forbidden) || strings.Contains(row.DedupeKey, forbidden) {
 				t.Fatalf("guard_denied leaked argument %q into row: %+v", forbidden, row)
 			}
@@ -223,10 +223,9 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		sha := strings.Repeat("c3", 32)
-		code, env := machine(t, "epic", "amend", "approve", "am-7", "--expected-sha256", sha, "--asked", "ok")
+		code, env := machine(t, "epic", "amend", session, "--asked", "ok", "--base-revision", "1")
 		if code != 6 || env.code() != "guard_denied" || env.Error.Details["reason"] != "operator_only" {
-			t.Fatalf("hub-less approve = exit %d %+v", code, env.Error)
+			t.Fatalf("hub-less amend = exit %d %+v", code, env.Error)
 		}
 		if strings.Contains(env.Error.Hint, "corex epic attention") {
 			t.Fatalf("hub-less lead hint unexpectedly pointed to epic attention: %q", env.Error.Hint)
@@ -240,8 +239,7 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 		_, _, _ = epicAttentionWorld(t, "claude-01")
 		sentinel(t)
 		t.Setenv("CLAUDE_CODE_SESSION_ID", "cli-lead")
-		sha := strings.Repeat("b2", 32)
-		codeOK, envOK := machine(t, "epic", "amend", "approve", "am-1", "--expected-sha256", sha, "--asked", "ok")
+		codeOK, envOK := machine(t, "epic", "amend", "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3", "--asked", "ok", "--base-revision", "1")
 
 		sBad, _, badHub := epicAttentionWorld(t, "claude-01")
 		sentinel(t)
@@ -253,7 +251,7 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 		if err := os.WriteFile(inboxPath, []byte("{corrupt\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		codeBad, envBad := machine(t, "epic", "amend", "approve", "am-1", "--expected-sha256", sha, "--asked", "ok")
+		codeBad, envBad := machine(t, "epic", "amend", "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3", "--asked", "ok", "--base-revision", "1")
 		if codeBad != codeOK || envBad.code() != envOK.code() || envBad.Error.Message != envOK.Error.Message || envBad.Error.Hint != envOK.Error.Hint || len(envBad.Warnings) != 0 {
 			t.Fatalf("corrupt inbox changed refusal:\nOK =exit %d %+v warnings=%v\nBAD=exit %d %+v warnings=%v",
 				codeOK, envOK.Error, envOK.Warnings, codeBad, envBad.Error, envBad.Warnings)
@@ -266,7 +264,7 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 // guard_denied row for it, a live call so expressed included (the trade-off:
 // it is refused as ever, only not recorded). Inline JSON is read as before.
 func TestCLIGuardDeniedUnreadInputKeepsNoRow(t *testing.T) {
-	s, _, hub := epicAttentionWorld(t, "claude-01")
+	s, session, hub := epicAttentionWorld(t, "claude-01")
 	stub := filepath.Join(t.TempDir(), "stub")
 	if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
@@ -274,8 +272,7 @@ func TestCLIGuardDeniedUnreadInputKeepsNoRow(t *testing.T) {
 	t.Setenv("COREX_REX", stub)
 	t.Setenv("COREX_AMQ", stub)
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "cli-lead")
-	sha := strings.Repeat("a1", 32)
-	obj := `{"am":"am-7","expected-sha256":"` + sha + `","asked":"yes","dry-run":true}`
+	obj := `{"session":"` + session + `","asked":"yes","base-revision":1,"dry-run":true}`
 	file := filepath.Join(t.TempDir(), "in.json")
 	if err := os.WriteFile(file, []byte(obj), 0o600); err != nil {
 		t.Fatal(err)
@@ -290,9 +287,9 @@ func TestCLIGuardDeniedUnreadInputKeepsNoRow(t *testing.T) {
 		name, stdin string
 		args        []string
 	}{
-		{"stdin", obj, []string{"epic", "amend", "approve", "--input", "-"}},
-		{"@FILE", "", []string{"epic", "amend", "approve", "--input", "@" + file}},
-		{"live stdin", strings.Replace(obj, `,"dry-run":true`, "", 1), []string{"epic", "amend", "approve", "--input", "-"}},
+		{"stdin", obj, []string{"epic", "amend", "--input", "-"}},
+		{"@FILE", "", []string{"epic", "amend", "--input", "@" + file}},
+		{"live stdin", strings.Replace(obj, `,"dry-run":true`, "", 1), []string{"epic", "amend", "--input", "-"}},
 	} {
 		r := invoke(t, c.stdin, c.args...)
 		if env := decode(t, c.args, r); r.code != 6 || env.code() != "guard_denied" {
@@ -301,7 +298,7 @@ func TestCLIGuardDeniedUnreadInputKeepsNoRow(t *testing.T) {
 		rows(c.name, 0)
 	}
 	// A live refusal named on the command line is still recorded.
-	if code, env := machine(t, "epic", "amend", "approve", "am-7", "--expected-sha256", sha, "--asked", "yes"); code != 6 || env.code() != "guard_denied" {
+	if code, env := machine(t, "epic", "amend", session, "--asked", "yes", "--base-revision", "1"); code != 6 || env.code() != "guard_denied" {
 		t.Fatalf("live: exit %d %+v", code, env.Error)
 	}
 	rows("live", 1)

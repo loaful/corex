@@ -18,8 +18,9 @@ import (
 // 1, grant.json); Words and Releases are the head's (the opening's words,
 // or the head proposal's). Contract is the contract the lead runs: for a
 // later revision its own snapshot, never the path it was read from. Proposal
-// and Approval are the head's proposal and its approval, kept apart; both
-// nil for revision 1. Authority needs ChainOK and, for a contract,
+// is the head's amendment record and Approval its approval, kept apart:
+// Approval is nil for revision 1 and for a revision the control plane
+// amended in one phase. Authority needs ChainOK and, for a contract,
 // ContractSHA256OK.
 type GrantRead struct {
 	SessionID      string          `json:"session_id"`
@@ -137,8 +138,8 @@ func (e Env) grantRead(chain store.GrantChain) GrantRead {
 	if head.Revision == 1 {
 		out.Markdown = g.Markdown()
 	} else if rec := head.Rec; rec != nil {
-		p, ap := rec.Proposal, rec.Approval
-		out.Proposal, out.Approval, out.Releases = &p, &ap, p.Releases
+		p := rec.Proposal
+		out.Proposal, out.Approval, out.Releases = &p, rec.Approval, p.Releases
 		if b, err := os.ReadFile(out.GrantPath); err == nil {
 			out.Markdown = string(b)
 		} else {

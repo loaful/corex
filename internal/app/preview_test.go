@@ -109,24 +109,24 @@ func TestCollectPlanIsWhatCollectDoes(t *testing.T) {
 	}
 }
 
-// An amend dry run needs neither an op id nor anything to propose, keeps
-// nothing, and names the grant head a proposal would be made on, which
-// the proposal then records.
+// An amend dry run needs neither an op id nor anything to amend, keeps
+// nothing, and names the grant head an amendment would be made on, which
+// the amendment then records.
 func TestAmendPreviewNamesTheGrantHead(t *testing.T) {
 	e, hub, _ := amendWorld(t)
-	prev, err := e.ProposeAmendment(context.Background(), userEnv, AmendRequest{Session: "session:e", DryRun: true})
-	if err != nil || !prev.DryRun || prev.BaseRevision != 1 || prev.BaseGrantSHA256 == "" || prev.AmID != "" {
+	prev, err := e.Amend(context.Background(), userEnv, AmendRequest{Session: "session:e", DryRun: true})
+	if err != nil || !prev.DryRun || prev.BaseRevision != 1 || prev.BaseGrantSHA256 == "" || prev.Revision != 2 {
 		t.Fatalf("an empty dry run: %+v %v", prev, err)
 	}
 	if x, _ := e.Store.HubInbox(hub); len(x) != 0 {
 		t.Fatalf("the dry run kept %+v", x)
 	}
-	if _, err := e.ProposeAmendment(context.Background(), userEnv, AmendRequest{Session: "session:e"}); err == nil {
-		t.Fatal("an empty proposal passed")
+	if _, err := e.Amend(context.Background(), userEnv, AmendRequest{Session: "session:e"}); err == nil {
+		t.Fatal("an empty amendment passed")
 	}
-	res := proposeOK(t, e, userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout"})
+	res := amendOK(t, e, userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout"})
 	if res.BaseGrantSHA256 != prev.BaseGrantSHA256 {
-		t.Errorf("proposed on %s, previewed %s", res.BaseGrantSHA256, prev.BaseGrantSHA256)
+		t.Errorf("amended on %s, previewed %s", res.BaseGrantSHA256, prev.BaseGrantSHA256)
 	}
 }
 

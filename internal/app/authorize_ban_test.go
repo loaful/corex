@@ -20,7 +20,7 @@ func TestAuthorizationPathsNameNoRole(t *testing.T) {
 		"Authorize", "authorizeHub", "authorizeSeat", "authorizeEpic", "sameHubDir",
 		"Seat", "seatHub", "Seated", "Channel", "User", "By",
 		"UserGate", "OperatorGate", "ResolveOperator", "executionFenceRefused",
-		"approvalRoute", "appointer", "endpointSeatOf", "EndpointHubDir",
+		"appointer", "endpointSeatOf", "EndpointHubDir",
 	}
 	seen := map[string]bool{}
 	fset := token.NewFileSet()

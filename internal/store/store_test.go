@@ -230,7 +230,7 @@ func TestDefaultPathsAndProtocolConstantsUseCorexWithoutLegacyFallback(t *testin
 		Revision:  2,
 		SessionID: "session:1",
 		Proposal:  Amendment{AmID: "am-1", ProposedBy: "claude-01", ProposedAt: time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)},
-		Approval:  Approval{ApprovedVia: ApprovedHumanGate, ApprovedAt: time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)},
+		Approval:  &Approval{ApprovedVia: ApprovedHumanGate, ApprovedAt: time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)},
 	}
 	if md := rev.Markdown(); !strings.Contains(md, "- recorded_by: corex (") || strings.Contains(md, "rex-amq-adapter") {
 		t.Fatalf("Revision.Markdown() recorded_by mismatch:\n%s", md)
@@ -281,4 +281,113 @@ func TestSummonStoreBlockTrackingAndListing(t *testing.T) {
 	if n, err := s.PendingSummonsFor("session:s", map[string]bool{"codex-02": true}, t0); err != nil || n != 1 {
 		t.Fatalf("PendingSummonsFor by handle = %d err=%v, want 1", n, err)
 	}
+}
+
+// A direct revision is the control plane's one-phase amendment: it records
+// who relayed the user's words, the words verbatim, and the base it was made
+// on, carries no approval, and verifies in the chain. One that names a
+// proposal and no approval, or approves no proposal, breaks it.
+func TestDirectRevisionRecordAndChain(t *testing.T) {
+	s := Store{P: Paths{Home: t.TempDir()}}
+	id := "session:direct"
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	if _, err := s.PutGrant(Grant{SessionID: id, Asked: "run it", RelayedBy: "claude-01", RelayedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	chain, ok, err := s.GrantChain(id)
+	if err != nil || !ok {
+		t.Fatalf("r1: %v %v", ok, err)
+	}
+	head := chain.Head()
+	words := "also cover logout"
+	p := Amendment{SessionID: id, BaseRevision: 1, BaseGrantSHA256: head.SHA256, ProposedBy: "claude-09",
+		ProposedRole: core.GrantRolePersonal, ProposedAt: now, OpID: "amend-1", Words: words, Releases: []Release{}, DeltaKey: "d-logout"}.Sealed()
+	rec := Revision{Revision: 2, SessionID: id, Supersedes: Supersedes{Revision: 1, Path: head.Path, SHA256: head.SHA256}, Proposal: p}
+	if err := s.PutRevision(rec, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	chain, ok, err = s.GrantChain(id)
+	if err != nil || !ok || !chain.OK || chain.Head().Revision != 2 {
+		t.Fatalf("r2: ok=%v %+v %v", ok, chain, err)
+	}
+	link := chain.Head()
+	if link.AmID != "" || link.ApprovedVia != ApprovedControlPlane || link.Rec == nil || !link.Rec.Direct() || link.Rec.At() != now || link.Rec.By() == nil || *link.Rec.By() != "claude-09" {
+		t.Fatalf("r2 link: %+v rec=%+v", link, link.Rec)
+	}
+	// The direct revision answers the request whose change it carries, and
+	// voids the rest of its base; one on another base it decides nothing.
+	same := p
+	if state, k, _, ok := chain.RequestDecision(same); !ok || state != AmendApproved || k != 2 {
+		t.Fatalf("a direct revision and the request it carries: %s r%d %v", state, k, ok)
+	}
+	other := same
+	other.DeltaKey = "d-login"
+	other.ProposalSHA256 = ""
+	other = other.Sealed()
+	if state, k, _, ok := chain.RequestDecision(other); !ok || state != AmendVoid || k != 2 {
+		t.Fatalf("a direct revision and another request of its base: %s r%d %v", state, k, ok)
+	}
+	later := same
+	later.BaseRevision = 2
+	later.BaseGrantSHA256 = chain.Head().SHA256
+	later.ProposalSHA256 = ""
+	later = later.Sealed()
+	if _, _, _, ok := chain.RequestDecision(later); ok {
+		t.Fatalf("a request on a base no revision follows was decided")
+	}
+	md := readRevisionMarkdown(t, s, id, 2)
+	for _, want := range []string{"- amendment: direct (", "- relayed_by: claude-09 (personal agent) at 2026-12-31T12:00:00Z\n", "- recorded_by: corex (", "> " + words + "\n"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("r2 markdown lacks %q:\n%s", want, md)
+		}
+	}
+	if strings.Contains(md, "approved_via") || strings.Contains(md, "approved_by") {
+		t.Errorf("a direct revision's markdown carries an approval:\n%s", md)
+	}
+	// A direct revision that names a proposal breaks the chain.
+	bad := rec
+	bad.Proposal.AmID = "am-1"
+	bad.Proposal = bad.Proposal.Sealed()
+	if note := s.checkRevision(id, 2, bad, chain.Links[0]); note != "it names a proposal and no approval" {
+		t.Errorf("naming a proposal with no approval: %q", note)
+	}
+	// An approval of no proposal breaks it too.
+	bad = rec
+	bad.Approval = &Approval{ApprovedVia: ApprovedHumanGate, ApprovedAt: now}
+	if note := s.checkRevision(id, 2, bad, chain.Links[0]); note != "it approves no proposal" {
+		t.Errorf("approving no proposal: %q", note)
+	}
+	// The words are quoted verbatim in the digest of the record: an edited
+	// record no longer matches its proposal_sha256.
+	tampered := rec
+	tampered.Proposal.Words = "also cover everything"
+	if note := s.checkRevision(id, 2, tampered, chain.Links[0]); note != "its proposal does not match its proposal_sha256" {
+		t.Errorf("tampered direct revision: %q", note)
+	}
+	// A chain that does not verify decides nothing: a readable form that
+	// does not match its record breaks the link, and the revision after a
+	// request's base is not a decision any more.
+	mdPath := s.P.RevisionMarkdownPath(id, 2)
+	if err := os.Chmod(mdPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mdPath, []byte("edited\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	broken, _, err := s.GrantChain(id)
+	if err != nil || broken.OK || broken.Verified(2) {
+		t.Fatalf("a broken chain: ok=%v verified=%v %v", broken.OK, broken.Verified(2), err)
+	}
+	if _, _, _, ok := broken.RequestDecision(same); ok {
+		t.Fatalf("an unverified revision decided a request")
+	}
+}
+
+func readRevisionMarkdown(t *testing.T, s Store, id string, k int) string {
+	t.Helper()
+	b, err := os.ReadFile(s.P.RevisionMarkdownPath(id, k))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

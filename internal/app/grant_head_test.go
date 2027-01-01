@@ -20,16 +20,13 @@ import (
 // (the session view), and epic list (the cockpit).
 func TestGrantReadersNameTheHead(t *testing.T) {
 	e, _, goal := amendWorld(t)
-	v2 := strings.NewReplacer("SCOPE: propose", "SCOPE: land", "title: v1", "title: v2\nsupersedes: [goal.md]").Replace(amendContract)
-	p := proposeOK(t, e, userEnv, AmendRequest{Goal: []byte(v2), Asked: "merge it yourself", OpID: "op-1",
-		Releases: []string{"Reserved: merging to main=repo x PR 3 base main head abc123"}})
+	v2 := strings.NewReplacer("OUTPUT: review", "OUTPUT: commit base refs/heads/main", "title: v1", "title: v2\nsupersedes: [goal.md]").Replace(amendContract)
 	lead := recordNamed(t, e, "agy-05")
 	if g1, ok := e.leadGrant(lead); !ok || !strings.Contains(grantLines(g1), "Goal: "+goal) || !strings.Contains(grantLines(g1), "Grant: "+e.Paths.GrantPath("session:e")) {
 		t.Fatalf("the start notice at r1: ok=%v %s", ok, grantLines(g1))
 	}
-	if _, err := approve(e, userEnv, p, ""); err != nil {
-		t.Fatal(err)
-	}
+	amendOK(t, e, userEnv, AmendRequest{Goal: []byte(v2), Asked: "merge it yourself", OpID: "op-1",
+		Releases: []string{"Reserved: merging to main=repo x PR 3 base main head abc123"}})
 	md, snap := e.Paths.RevisionMarkdownPath("session:e", 2), e.Paths.RevisionGoalPath("session:e", 2)
 
 	if g := grantOf(t, e, "session:e"); g.Revision != 2 || g.GrantPath != md || *g.Contract != snap {
@@ -153,11 +150,7 @@ func TestCloseRefusesAHandBackBelowTheHead(t *testing.T) {
 		t.Fatalf("close on an undeclared hand-back at r1: %v", err)
 	}
 
-	p, err := asPane(e, "block:me").ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := asPane(e, "block:me").ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
+	if _, err := asPane(e, "block:me").Amend(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1", BaseRevision: 1}); err != nil {
 		t.Fatal(err)
 	}
 	err = dryClose(e, closer)
@@ -229,7 +222,8 @@ func TestCloseRefusesAHandBackBelowTheHead(t *testing.T) {
 		t.Errorf("handback rows %q, want %q", rows, want)
 	}
 
-	pending, err := asPane(e, "block:me").ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "and the audit log", OpID: "am-op-2"})
+	req := requester(t, e)
+	pending, err := asPane(e, "block:codex-12").Amend(context.Background(), req, AmendRequest{Hub: lc.Hub.Dir(), Session: "session:epic", Asked: "and the audit log", OpID: "am-op-2"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,11 +248,7 @@ func TestHandBackRetryAfterAnApprovalIsStale(t *testing.T) {
 	if _, changed, err := recordPinned(e, lead, req); err != nil || changed {
 		t.Fatalf("its retry under r1: %v %v", changed, err)
 	}
-	p, err := asPane(e, "block:me").ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := asPane(e, "block:me").ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
+	if _, err := asPane(e, "block:me").Amend(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1", BaseRevision: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := recordPinned(e, lead, req); reasonOf(err) != "stale_grant" {
@@ -320,11 +310,7 @@ func TestKeyedCloseReplayChecksTheHandBack(t *testing.T) {
 		PersonalHandle: op.Agent.Handle, PersonalSessionID: op.Agent.SessionID, State: store.EpicClosing, CreatedAt: now, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	p, err := asPane(e, "block:me").ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := asPane(e, "block:me").ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
+	if _, err := asPane(e, "block:me").Amend(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1", BaseRevision: 1}); err != nil {
 		t.Fatal(err)
 	}
 	dry := req
@@ -354,11 +340,7 @@ func TestCloseRefusesAnUnpublishedHandBack(t *testing.T) {
 	if _, _, err := recordPinned(e, lead, HandBackRequest{Body: "done"}); err != nil {
 		t.Fatal(err)
 	}
-	p, err := asPane(e, "block:me").ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := asPane(e, "block:me").ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
+	if _, err := asPane(e, "block:me").Amend(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1", BaseRevision: 1}); err != nil {
 		t.Fatal(err)
 	}
 	lc, _, _ := e.Store.EpicLifecycle("session:epic")
@@ -385,11 +367,7 @@ func TestCloseRefusesAnUnpublishedHandBack(t *testing.T) {
 // refused, so the retry closes on the one it checked.
 func TestAFencedCloseKeepsItsHandBack(t *testing.T) {
 	e, term, personal, lead, closer := handBackWorldTerm(t)
-	p, err := asPane(e, "block:me").ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := asPane(e, "block:me").ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
+	if _, err := asPane(e, "block:me").Amend(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1", BaseRevision: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := recordPinned(e, lead, HandBackRequest{Body: "done", GrantRevision: 2}); err != nil {

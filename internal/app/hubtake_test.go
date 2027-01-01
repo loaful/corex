@@ -152,7 +152,8 @@ func TestAnEpicWhoseOwnerLeftIsTakenOver(t *testing.T) {
 	if err := e.noteInterventionOfAttention(ctx, key.SessionID, ask); err != nil {
 		t.Fatal(err)
 	}
-	am, err := e.ProposeAmendment(ctx, userEnv, AmendRequest{Hub: hub, Session: key.SessionID, Asked: "also cover logout", OpID: "op-1"})
+	req := requester(t, e)
+	am, err := asPane(e, "block:codex-12").Amend(ctx, req, AmendRequest{Hub: hub, Session: key.SessionID, Asked: "also cover logout", OpID: "op-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
