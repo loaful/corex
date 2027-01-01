@@ -4651,7 +4651,11 @@ strictly from `closed_links` captured on `epic-ops` / `lifecycle.json` before
 the first unlink (pre-upgrade tombstones lacking `closed_links` fail closed
 unless a surviving link still exists), with `lifecycle.closed_hand_back_seq`
 and `lifecycle.closed_hand_back_digest` projected when the Epic closed with
-`--hand-back <seq>` and omitted otherwise, and any closed Epic that still carries a
+`--hand-back <seq>` and omitted otherwise (cockpit list/show views prefer the
+durable closed `lifecycle.json` tombstone if `state.json` lags across a
+projection failure, whereas revisioned `epic state` keeps its committed
+`state_seq` snapshot until `projectLifecycle` commits the close transition),
+and any closed Epic that still carries a
 surviving link is excluded from the default live list and gated by
 `--include-closed` + `--closed-within`. `epic list` gives each open Epic
 `waits` (`WaitsOf`): what waits on the Operator, by `epicWaits` as `hub take`

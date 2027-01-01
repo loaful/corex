@@ -2603,6 +2603,12 @@ ClosePinHonored ==
     /\ \A c \in CloseOps : closeOpState[c] = "closed" => PinMatches(closeOpSess[c], closeOpPin[c])
     /\ \A s \in Sessions : lcClosedPin[s] # NOPIN => (lcState[s] = "closed" /\ PinMatches(s, lcClosedPin[s]))
 
+\* The first transition of a session's lifecycle into "closed" persists the
+\* closing operation's exact pin (including NOPIN for an unpinned close).
+ClosedPinRecordedOnClose ==
+    [][\A s \in Sessions :
+        (lcState[s] # "closed" /\ lcState'[s] = "closed") => lcClosedPin'[s] = CurClosePin]_vars
+
 \* Once a session's lifecycle reaches "closed", its persisted close hand-back
 \* pin (whether pinned or NOPIN) never changes.
 ClosedPinImmutable ==
@@ -2638,6 +2644,7 @@ ReworkFrozenAfterFence ==
 FreezeActionProps ==
     /\ HandBackFrozenAfterFence
     /\ AttentionFrozenAfterFence
+    /\ ClosedPinRecordedOnClose
     /\ ClosedPinImmutable
 
 LifecycleActionProps ==

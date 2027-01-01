@@ -765,4 +765,113 @@ func TestMultiHubClosePinImmutability(t *testing.T) {
 			t.Errorf("hub B late pinned close fabricated closed_hand_back_digest: %+v", afterUnlink)
 		}
 	})
+
+	t.Run("surviving link after projection failure still surfaces closed pin on list and show", func(t *testing.T) {
+		e, closerA, _, _, hubB, hb := setup(t)
+		// Seed committed pre-close state.json and a stored view.json so we prove
+		// both cockpitSession (without view.json) and withStored (with view.json)
+		// as well as default and --include-closed epic list resolve the closed tombstone.
+		if err := e.projectLifecycle(t.Context(), "session:epic", e.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		stPre, ok, err := e.Store.EpicStateOf("session:epic")
+		if err != nil || !ok || stPre.Lifecycle == nil || stPre.Lifecycle.State != store.EpicHandBack {
+			t.Fatalf("pre-close state: %+v %v %v", stPre.Lifecycle, ok, err)
+		}
+		statePath := e.Paths.StatePath("session:epic")
+		if err := os.Chmod(statePath, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(statePath, 0o600) })
+
+		req := CloseRequest{Session: "session:epic", Asked: "close it", Force: true, OpID: "op-a-proj-fail", HandBack: hb.Seq}
+		if _, err := closeEpic(e, closerA, req); err == nil {
+			t.Fatal("expected close to fail while state.json is unwritable")
+		}
+		if err := os.Chmod(statePath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Hub B default live list must exclude the closed Epic even while state.json lags.
+		liveRaw, err := e.ReadCockpitView(t.Context(), userEnv, CockpitViewRequest{Hub: hubB})
+		if err != nil {
+			t.Fatalf("hub B default list: %v", err)
+		}
+		var liveDoc struct {
+			Epics []CockpitEpic `json:"epics"`
+		}
+		if err := json.Unmarshal(liveRaw, &liveDoc); err != nil {
+			t.Fatalf("decode hub B default list: %v", err)
+		}
+		if len(liveDoc.Epics) != 0 {
+			t.Fatalf("hub B default list leaked closed Epic while state.json lagged: %+v", liveDoc.Epics)
+		}
+
+		// Hub B --include-closed must return state=closed with the pin and no hand_back obligation.
+		incRaw, err := e.ReadCockpitView(t.Context(), userEnv, CockpitViewRequest{Hub: hubB, IncludeClosed: true})
+		if err != nil {
+			t.Fatalf("hub B include-closed list: %v", err)
+		}
+		var incDoc struct {
+			Epics []struct {
+				SessionID  string         `json:"session_id"`
+				Obligation string         `json:"obligation"`
+				Lifecycle  map[string]any `json:"lifecycle"`
+			} `json:"epics"`
+		}
+		if err := json.Unmarshal(incRaw, &incDoc); err != nil || len(incDoc.Epics) != 1 {
+			t.Fatalf("hub B include-closed list: %s (%v)", incRaw, err)
+		}
+		if ep := incDoc.Epics[0]; ep.Obligation != "" || ep.Lifecycle["state"] != store.EpicClosed ||
+			ep.Lifecycle["closed_hand_back_seq"] != float64(hb.Seq) || ep.Lifecycle["closed_hand_back_digest"] != hb.Digest {
+			t.Fatalf("hub B include-closed entry = %+v", ep)
+		}
+
+		checkShow := func(label string) {
+			t.Helper()
+			showRaw, err := e.ReadCockpitView(t.Context(), userEnv, CockpitViewRequest{Hub: hubB, Session: "session:epic"})
+			if err != nil {
+				t.Fatalf("%s: %v", label, err)
+			}
+			var showDoc struct {
+				Lifecycle map[string]any `json:"lifecycle"`
+			}
+			if err := json.Unmarshal(showRaw, &showDoc); err != nil || showDoc.Lifecycle["state"] != store.EpicClosed ||
+				showDoc.Lifecycle["closed_hand_back_seq"] != float64(hb.Seq) || showDoc.Lifecycle["closed_hand_back_digest"] != hb.Digest {
+				t.Fatalf("%s lifecycle = %+v (%v)", label, showDoc.Lifecycle, err)
+			}
+		}
+		// Without view.json (cockpitSession path).
+		checkShow("hub B show without view.json")
+		// With view.json (withStored path).
+		if err := e.Store.PutView("session:epic", SessionView{
+			Schema:  ViewSchema,
+			Session: ViewSession{Server: fakeServer, SessionID: "session:epic", Epic: "epic"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		checkShow("hub B show with view.json")
+
+		// Revisioned `epic state` keeps its committed pre-close state_seq snapshot until
+		// replay commits the close transition atomically via projectLifecycle.
+		preState, err := e.EpicStateOf("session:epic")
+		if err != nil {
+			t.Fatalf("EpicStateOf pre-replay: %v", err)
+		}
+		if preState.StateSeq != stPre.StateSeq || preState.Lifecycle == nil || preState.Lifecycle.State != store.EpicHandBack ||
+			preState.Lifecycle.ClosedHandBackSeq != 0 || preState.Lifecycle.ClosedHandBackDigest != "" {
+			t.Fatalf("EpicStateOf pre-replay mutated committed snapshot: %+v", preState)
+		}
+		if _, err := closeEpic(e, closerA, req); err != nil {
+			t.Fatalf("replay close: %v", err)
+		}
+		postState, err := e.EpicStateOf("session:epic")
+		if err != nil {
+			t.Fatalf("EpicStateOf post-replay: %v", err)
+		}
+		if postState.StateSeq <= stPre.StateSeq || postState.Lifecycle == nil || postState.Lifecycle.State != store.EpicClosed ||
+			postState.Lifecycle.ClosedHandBackSeq != hb.Seq || postState.Lifecycle.ClosedHandBackDigest != hb.Digest {
+			t.Fatalf("EpicStateOf post-replay = %+v", postState)
+		}
+	})
 }
