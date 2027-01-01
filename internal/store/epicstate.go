@@ -500,6 +500,14 @@ type EpicState struct {
 	OriginContractSHA256 string `json:"origin_contract_sha256,omitempty"`
 	// GrantRevision is the head revision of the Epic's grant.
 	GrantRevision int `json:"grant_revision,omitempty"`
+	// WorkEpoch counts the Epic's escalation edges: every escalation of any
+	// of its occurrences advances it, so a delivery claim taken under the
+	// epoch before is stale after it, and two escalations of two occurrences
+	// move the token twice (the max of per-occurrence epochs would not).
+	WorkEpoch int64 `json:"work_epoch,omitempty"`
+	// Delivery is the Epic's delivery claim, its publication attempt, and
+	// its publication_in_flight reservation (store.DeliveryPublication).
+	Delivery *DeliveryPublication `json:"delivery,omitempty"`
 
 	// Interventions is every intervention of the Epic, open ones and
 	// resolved ones, in the order they opened.

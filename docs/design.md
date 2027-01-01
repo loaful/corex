@@ -3836,6 +3836,146 @@ text the two are one word group, `opened (stopped)`. An Epic closed while
 stopped keeps `stopped` beside `closed` in the JSON, since nothing started it
 again, and is only `closed` in text.
 
+### Interventions, the claim, and the delivery slot
+
+What asks a seat of an Epic is kept as an intervention of its state
+(`store.Intervention`, `corex epic state`): `epic ask`, `epic attention`,
+amendments, hand-backs, a stall or standstill, a departed lead, a fault of
+its turns. An occurrence is open until the answer to it resolves it: a
+`hub reply` naming its entry, an amendment approved, dropped, or void, a
+newer hand-back superseding the one before, the Epic's close.
+
+An `owner_then_human` occurrence opens with a claim offered to its owner,
+pinned to the owner's seat and its binding (a pane agent's incarnation, an
+endpoint's generation and Hub); with no live owner it enters the human queue
+at open, as a `human_only` occurrence does at once. The owner takes it up
+with `corex hub claim <occurrence>`: a missing offer is no authority
+(`no_offer`), another seat's claim is `claim_not_yours`, another binding of
+the endpoint `stale_generation`, another process of the handle
+`stale_incarnation`, a live claim of another `intervention_claimed`. A claim
+is a lease: its holder renews it, and once it ran out, with no escalation
+trigger fired, another seat takes the occurrence over under the next work
+epoch. The occurrence binds the turn the owner takes it up in
+(`InterventionTurn`: handle, seq, incarnation); that turn ending with the
+occurrence still open escalates it, and the end of any other turn does not.
+
+An escalation commits in one transition in place of a claim, whichever
+observer meets it first (the sweep, a contending claim, or the answer): `hub
+escalate`, a route proving no owner, the owner's binding departing or being
+bound again, the end of the bound turn, or the ceiling (`hard_deadline`: 30
+minutes from open, never extended). It enters the occurrence in the human
+queue (`escalated_to_human`), advances `work_epoch` (so the epoch the claim
+before held is stale), clears the claim, attaches a factual handoff (the
+hand-back the occurrence was opened on, its digest and revision, the reason),
+and chooses one slot from the endpoints that can be told.
+
+The delivery slot is one endpoint's begin, then its outcome (`corex hub
+delivery`): the slot is chosen, not sent. It carries a random selection
+token, and the endpoint's begin is a compare-and-swap on the selection it
+read from `epic state` (a slot chosen again since is `delivery_slot_moved`,
+one that is no longer eligible `delivery_not_eligible`), then `--state
+accepted --ref <id>` or `--state uncertain` says what became of the delivery.
+
+### Claiming the delivery
+
+Landing an Epic's verified hand-back onto `origin/main` is one Control-Plane
+seat's claim on it (`corex epic delivery-claim <session> --expected-seq <n>
+--expected-digest <sha> [--work-epoch <n>] [--op-id <id>]`; `app.DeliveryClaim`,
+`store.DeliveryPublication`), taken under `epic-lifecycle.lock` before
+anything leaves. The user's shell, a pane's personal agent of the Epic's Hub, and a
+registered endpoint seat of it may claim; no other Operator may.
+
+Under the lock the claim reads the Epic's lifecycle first: no lifecycle is
+`no_epic`, a closed Epic `epic_closed`, one whose close began (`closing.json`)
+`epic_closing`, refused before the hand-back is judged at all. Then the
+grant chain must hold (`no_grant`, `grant_chain_broken`), and the contract
+its head notarized must still match the digest recorded: a contract that
+moved on disk since is `contract_drift` (the check `grant_read.go` makes,
+not the chain's own). The pin is required: a claim that names neither the
+hand-back's seq nor its digest is `hand_back_pin_required` (both flags are
+required on the command). The hand-back the claim names must be the
+published one (`hand_back_mismatch` for another, `no_hand_back` for none),
+and it must have been verified against the grant's head (`stale_hand_back`,
+naming `head_revision` and `hand_back_revision`). An automated seat names the work epoch it claims
+under, the Epic's `work_epoch`: one monotonic token on the state record that
+every escalation of any of its occurrences advances in the commit that
+escalates it (the highest an occurrence reached, for a record an earlier
+version wrote), so a claim taken under the epoch before any escalation is
+`stale_work_epoch`, whichever occurrence escalated. Without an epoch the
+claim is `work_epoch_required`; the user's own shell may omit it and takes
+the epoch as it stands.
+
+The delivery is one field of the Epic's state record (`store.DeliveryPublication`,
+committed under `epic-state.lock` with the Epic's other transitions), and it
+separates what may be revoked from what may not. The claim
+(`claim_state` held, voided, or done) freezes the grant head, the hand-back,
+the work epoch, and the ownership (`owner_rev`, `epic_seat`) it was taken
+under; a held claim that no longer names what stands is void, and the
+authority-revoking events — an escalation, an amendment, a new hand-back, a
+takeover, the close — void it in the same commit as the event. The
+publication attempt is separate, and each is named by its own token: the
+claim by `claim_id` (fresh on every claim) and the attempt by `attempt_id`
+(fresh on every intent). `intent` is the durable pre-dispatch intent
+(revocable — no external effect is possible from it, and it is dropped when
+the claim is voided) and names the claim it is taken under (`claim_mismatch`
+for another claim's token); `dispatched` is the dispatch fence written before
+the publishing adapter makes its external call, for the attempt the caller
+names alone (`attempt_mismatch` for another; one dispatch right per attempt:
+dispatched is reached from intent alone and never re-entered,
+`publication_unreconciled`); and the remote's authoritative outcome
+(`accepted` or `rejected`, recorded whatever the claim's state, even after an
+escalation or a close won, and for that attempt alone — a late receipt of an
+earlier attempt settles nothing) moves it to `landed` or `not_landed`. A
+retry of the same delivery key and the same op id is another attempt with its
+own token. While an attempt is unresolved (`intent` or
+`dispatched`) no claim is admitted (`publication_unreconciled`), and a
+dispatched attempt keeps the `publication_in_flight` reservation up across
+the claim's invalidation until its outcome is recorded. A landed delivery
+records its identity (revision, hand-back seq and digest) durably, and that
+identity is never claimed or dispatched again in any epoch
+(`delivery_landed`). Reconciliation clears the attempt slot and the
+reservation once nothing is in flight. The external call and its network
+I/O are the publishing adapter's alone.
+
+The claim's claimant drives those transitions through the CLI the publishing
+adapter runs: `corex epic delivery <session> --state intent --claim-id <id>`
+writes the intent and returns its `attempt_id` (a retry with the same
+`--op-id` under the same claim replays that attempt, `attempt_in_flight` for
+another intent), `--state dispatched --attempt-id <id>` writes the fence, and
+`--state accepted|rejected --attempt-id <id>` records the remote's outcome.
+Only the claim's own claimant at the binding the claim names writes the
+intent and the fence (`claim_not_yours` for another seat, `claimant_gone`
+when that binding closed — the claim is voided in that commit); the outcome
+asks nothing of the claimant's binding — the seat's authority over the Epic,
+its Hub's scope over the Epic's lifecycle, and the attempt's token — so an
+adapter that lost its record can still record what the remote answered after
+a close or a voided claim. Every publication act carries that Hub scope: a
+seat of a Hub acts on its own Hub's Epics alone (`refused`), while the
+user's shell, which is no seat of a Hub, is not held to one. Each act
+answers from the record its own commit left, never from a read after the
+lock is released: a retry that begins the next attempt the moment a receipt
+commits does not change what the receipt answers. `app.DeliveryReconcile` and
+the Hub's sweep apply the record's reconciliation transitions.
+
+A claim is taken at the claimant's binding: a channel seat's endpoint
+generation in its Hub (the seats lock is held across the commit, the way
+`ClaimIntervention` holds it), a pane seat's agent incarnation, revalidated
+inside the commit as it was resolved (`stale_generation`, `stale_incarnation`);
+a claim whose claimant's binding closed is void. The claim names the owner
+revision it was taken under, so an Epic that changes hands and comes back to
+the same seat is not the same ownership: the claim of before is void and is
+never replayed.
+
+While a claim stands the publication is in flight: a second claim is
+`publication_in_flight`, naming the claim's `owner` and `op_id`, and the same
+request under the same `--op-id` replays — the claimant's own, at the same
+seat, handle, and binding: another authorized seat submitting that `--op-id`
+gets `publication_in_flight`. An amendment, a new hand-back, or a takeover of
+the Epic leaves it naming nothing, and the delivery is claimed again on what
+stands. `formal/epic-lifecycle` (`EpicLifecycleDelivery.cfg`,
+and its rework variant) checks the claim, the attempt, and the reservation
+against the interleaved amend, hand-back, escalation, and close.
+
 ### Closing an Epic
 
 Nothing closes an Epic on its own: a hand-back can leave items only the user

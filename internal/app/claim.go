@@ -320,15 +320,22 @@ func factualHandoff(x store.Intervention, reason string) *store.InterventionHand
 // itself); a handoff that stands is never replaced by another owner's, and an
 // automatic one is replaced by the owner's. It reports whether the occurrence
 // entered the human queue now.
-func escalateLocked(x *store.Intervention, at time.Time, h *store.InterventionHandoff, slot func(store.Intervention) *store.InterventionDelivery) bool {
+func escalateLocked(st *store.EpicState, x *store.Intervention, at time.Time, h *store.InterventionHandoff, slot func(store.Intervention) *store.InterventionDelivery) bool {
 	if x.Status != store.InterventionOpen {
 		return false
 	}
 	entered := false
 	if !x.Audience.EscalatedToHuman {
 		x.Audience.EscalatedToHuman = true
+		// The Epic's work epoch is the monotonic token: every escalation of
+		// any of its occurrences advances it in this same commit, so a
+		// delivery claim taken under the epoch before is stale after it,
+		// whichever occurrence escalated.
+		next := epicWorkEpoch(*st) + 1
 		x.WorkEpoch++
+		st.WorkEpoch = next
 		x.Claim = nil
+		voidDeliveryClaim(st)
 		entered = true
 	}
 	if h == nil {
@@ -482,7 +489,7 @@ func (e Env) ClaimIntervention(ctx context.Context, getenv func(string) string, 
 		escalate := func(reason string) error {
 			dueBy = reason
 			h := factualHandoff(*x, reason)
-			if escalateLocked(x, now, h, func(cur store.Intervention) *store.InterventionDelivery { return slotFor(cur, eps, now) }) {
+			if escalateLocked(st, x, now, h, func(cur store.Intervention) *store.InterventionDelivery { return slotFor(cur, eps, now) }) {
 				st.Note(now, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_escalated", Escalated: []string{x.ID}})
 			}
 			return nil
@@ -931,7 +938,7 @@ func (e Env) EscalateIntervention(ctx context.Context, getenv func(string) strin
 			}
 			h2.HandBackDigest, h2.GrantRevision = hb.Digest, hb.DeclaredRevision()
 		}
-		entered := escalateLocked(x, at, &h2, func(cur store.Intervention) *store.InterventionDelivery { return slotFor(cur, eps, at) })
+		entered := escalateLocked(st, x, at, &h2, func(cur store.Intervention) *store.InterventionDelivery { return slotFor(cur, eps, at) })
 		changed = entered || !sameHandoff(before.Handoff, x.Handoff) || !sameDelivery(before.Delivery, x.Delivery)
 		if !changed {
 			return nil
@@ -1293,7 +1300,7 @@ func (e Env) turnEnded(ctx context.Context, handle core.Handle, seq uint64, inc 
 					continue
 				}
 				h := factualHandoff(*it, reasonTurnEnded)
-				if escalateLocked(it, at, h, func(cur store.Intervention) *store.InterventionDelivery { return slotFor(cur, eps, at) }) {
+				if escalateLocked(st, it, at, h, func(cur store.Intervention) *store.InterventionDelivery { return slotFor(cur, eps, at) }) {
 					escalated = append(escalated, it.ID)
 				}
 			}

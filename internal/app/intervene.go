@@ -497,7 +497,7 @@ func (e Env) noteInterventionRoute(ctx context.Context, x store.HubInboxEntry, o
 					reason = reasonRingFailed
 				}
 				h := factualHandoff(*it, reason)
-				if escalateLocked(it, at, h, func(cur store.Intervention) *store.InterventionDelivery { return slotFor(cur, eps, at) }) {
+				if escalateLocked(st, it, at, h, func(cur store.Intervention) *store.InterventionDelivery { return slotFor(cur, eps, at) }) {
 					escalated = append(escalated, it.ID)
 				}
 			}
@@ -581,6 +581,9 @@ func (e Env) escalateDueInterventions(ctx context.Context, hub core.HubKey, at t
 				work = true
 			}
 		}
+		if deliveryNeedsReconcile(st.Delivery) {
+			work = true
+		}
 		if !work {
 			continue
 		}
@@ -633,7 +636,7 @@ func (e Env) escalateDueInterventions(ctx context.Context, hub core.HubKey, at t
 						continue
 					}
 					h := factualHandoff(*it, reason)
-					if escalateLocked(it, at, h, func(cur store.Intervention) *store.InterventionDelivery { return slotFor(cur, eps, at) }) {
+					if escalateLocked(st, it, at, h, func(cur store.Intervention) *store.InterventionDelivery { return slotFor(cur, eps, at) }) {
 						escalated = append(escalated, it.ID)
 					}
 					continue
@@ -642,6 +645,7 @@ func (e Env) escalateDueInterventions(ctx context.Context, hub core.HubKey, at t
 					moved = append(moved, it.ID)
 				}
 			}
+			reconcilePublication(st)
 			switch {
 			case len(escalated) > 0:
 				st.Note(at, dirs, store.Change{Kind: store.JournalUpsert, Event: "intervention_escalated", Escalated: escalated, Updated: moved})
@@ -1355,6 +1359,11 @@ func (e Env) reconcileAmendmentsLocked(ctx context.Context, session string, at t
 		if headRev > st.GrantRevision {
 			st.GrantRevision = headRev
 			metaChanged = true
+		}
+		// An amendment voids the delivery claim it left behind: a held claim
+		// names the grant head it was taken at, and the head moved.
+		if headRev > 0 && st.Delivery != nil && st.Delivery.Held() && st.Delivery.Claim.Revision != headRev {
+			voidDeliveryClaim(st)
 		}
 		var opened, updated []string
 		var resolved []store.Resolution

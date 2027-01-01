@@ -609,3 +609,57 @@ func openCount(xs []store.Intervention) int {
 	}
 	return n
 }
+
+// epicDelivery drives the publication of the held delivery claim
+// (app.DeliveryBegin, DeliveryDispatch, DeliveryObserve): the durable intent
+// of the claim, the dispatch fence written before the external call, and the
+// remote's authoritative outcome of the attempt the fence named.
+func epicDelivery(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	env, op, err := operator(c)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	env = onServer(env, c, op.Loc.Server)
+	ctx, cancel := within(c, 60*time.Second)
+	defer cancel()
+	session, hub, opID, dry := in.Arg("session"), in.Str("hub"), in.Str("op-id"), in.DryRun()
+	var res app.DeliveryPublicationResult
+	switch state := in.Str("state"); state {
+	case "intent":
+		res, err = env.DeliveryBegin(ctx, c.Getenv, app.DeliveryBeginRequest{Session: session, Hub: hub, ClaimID: in.Str("claim-id"), OpID: opID, DryRun: dry})
+	case "dispatched":
+		res, err = env.DeliveryDispatch(ctx, c.Getenv, app.DeliveryDispatchRequest{Session: session, Hub: hub, AttemptID: in.Str("attempt-id"), OpID: opID, DryRun: dry})
+	case "accepted", "rejected":
+		res, err = env.DeliveryObserve(ctx, c.Getenv, app.DeliveryObserveRequest{Session: session, Hub: hub, AttemptID: in.Str("attempt-id"), Outcome: state, OpID: opID, DryRun: dry})
+	default:
+		return cli.Result{}, fault.New(fault.Usage, "--state is intent, dispatched, accepted, or rejected, not %q", state)
+	}
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: res}, nil
+}
+
+// epicDeliveryClaim claims the delivery of the Epic's verified hand-back
+// (app.DeliveryClaim): one Control-Plane seat's claim while the publication
+// is in flight.
+func epicDeliveryClaim(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	env, op, err := operator(c)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	env = onServer(env, c, op.Loc.Server)
+	ctx, cancel := within(c, 60*time.Second)
+	defer cancel()
+	r := app.DeliveryClaimRequest{Session: in.Arg("session"), Hub: in.Str("hub"), ExpectedSeq: in.Int("expected-seq"),
+		ExpectedDigest: in.Str("expected-digest"), OpID: in.Str("op-id"), DryRun: in.DryRun()}
+	if in.Has("work-epoch") {
+		epoch := int64(in.Int("work-epoch"))
+		r.WorkEpoch = &epoch
+	}
+	res, err := env.DeliveryClaim(ctx, c.Getenv, r)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: res}, nil
+}

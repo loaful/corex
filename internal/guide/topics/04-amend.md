@@ -90,3 +90,60 @@ revision is a new hand-back). A revision past the head is
 below the head (`stale_hand_back`), `--force` included. Closing voids the pending amendments. Once a
 close began, the hand-back it checked is final: a new one is refused
 (`epic_closed`).
+
+## Claiming the delivery
+
+Landing a verified hand-back is one seat's claim on it, taken before anything
+leaves for `origin/main`:
+
+```bash
+corex epic delivery-claim <session_id> --expected-seq <n> --expected-digest <sha> --work-epoch <n> --op-id <id>
+```
+
+A Control-Plane seat alone claims it: the user's own shell, a pane's personal
+agent of the Epic's Hub, or a registered endpoint of it. Under the Epic's
+lifecycle lock the claim names the published hand-back (`hand_back_mismatch`
+for another, `no_hand_back` for none) and the grant head it was verified
+against: a hand-back an amendment left below the head is `stale_hand_back`
+(`head_revision`, `hand_back_revision`), and an Epic closed or closing is
+`epic_closed` or `epic_closing` before the hand-back is judged at all; the
+chain must hold (`no_grant`, `grant_chain_broken`).
+
+An automated seat names the work epoch it claims under, the Epic's
+`work_epoch` in `epic state`, which every escalation of any of its
+occurrences advances: without it the claim is `work_epoch_required`, and one
+naming an epoch an escalation since advanced is `stale_work_epoch`. The
+user's own shell may omit it and takes the epoch as it stands.
+
+While the claim stands the publication is in flight: a second claim is
+`publication_in_flight`, naming the claim's `owner` and `op_id`; the same
+request with the same `--op-id` replays (`replayed: true`). The claim stands
+for the hand-back, grant head, work epoch, and owner it names: an escalation,
+an amendment, a new hand-back, or a takeover of the Epic voids it in the
+commit of that event, and the delivery is claimed again on what stands. A
+delivery identity that already landed is never claimed again
+(`delivery_landed`), and no claim is admitted while a publication attempt is
+unresolved (`publication_unreconciled`).
+
+Both pin flags are required (`hand_back_pin_required`), and the contract the
+grant head notarized is checked on disk now: one that moved since is
+`contract_drift`. The claim is taken at the claimant's binding and void when
+that binding closes or the Epic changes hands — even back to the same seat;
+a replay is the claimant's own, and another seat's same `--op-id` is
+`publication_in_flight`.
+
+The claim's claimant drives the publication, one attempt at a time:
+
+```bash
+corex epic delivery <session_id> --state intent --claim-id <id> --op-id <id>
+corex epic delivery <session_id> --state dispatched --attempt-id <id> --op-id <id>
+corex epic delivery <session_id> --state accepted --attempt-id <id> --op-id <id>
+```
+
+The intent is the claim's pre-dispatch record (`claim_mismatch` for another
+claim's token) and mints the attempt's `attempt_id`; the fence is that
+attempt's alone (`attempt_mismatch`), one right per attempt
+(`publication_unreconciled`); the remote's `accepted` or `rejected` is
+recorded for it alone, whatever the claim's state. Only the claim's claimant,
+at the binding it names, writes the intent and the fence (`claim_not_yours`,
+`claimant_gone`); a voided claim's intent is dropped in that commit.

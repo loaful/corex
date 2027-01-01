@@ -301,9 +301,10 @@ func TestCmdCorexDoesNotRegisterFixtureOrPublishCommand(t *testing.T) {
 	}
 	// The delivery lane's fixture is not corex's: no fixturecli or publish
 	// verb is registered. The control plane's own delivery names — the human
-	// queue's delivery slot (hub delivery) and the publication claim (epic
-	// delivery-claim) — are corex's, and no other delivery verb is.
-	controlPlane := map[string]bool{"hub delivery": true, "epic delivery-claim": true}
+	// queue's delivery slot (hub delivery), the publication claim (epic
+	// delivery-claim), and the claim's own publication transitions (epic
+	// delivery) — are corex's, and no other delivery verb is.
+	controlPlane := map[string]bool{"hub delivery": true, "epic delivery-claim": true, "epic delivery": true}
 	for _, c := range env.Data.Commands {
 		lower := strings.ToLower(c.Name)
 		if strings.Contains(lower, "fixturecli") || strings.Contains(lower, "publish") ||
