@@ -171,10 +171,7 @@ func (e Env) KeepProjects(ctx context.Context, hub string) error {
 	if _, err := os.Stat(e.Paths.Home); err != nil {
 		return err
 	}
-	if err := e.Store.WakeProjectKeeper(hub, e.Now()); err != nil {
-		return err
-	}
-	unlock, err := e.becomeKeeper(ctx, hub)
+	unlock, mine, err := e.becomeKeeper(ctx, hub)
 	if err != nil {
 		if errors.Is(err, context.Canceled) && ctx.Err() == nil {
 			return nil
@@ -192,8 +189,7 @@ func (e Env) KeepProjects(ctx context.Context, hub string) error {
 	}
 	done := make(chan outcome)
 	for {
-		woken, err := e.Store.ProjectKeeperWoken(hub)
-		if errors.Is(err, fs.ErrNotExist) {
+		if _, err := e.Store.ProjectKeeperWoken(hub); errors.Is(err, fs.ErrNotExist) {
 			return nil // its state is gone, and with it whatever was owed
 		} else if err != nil {
 			return err
@@ -215,7 +211,7 @@ func (e Env) KeepProjects(ctx context.Context, hub string) error {
 			go func() { done <- outcome{d, e.openCoordinator(ctx, w)} }()
 		}
 		if len(running) == 0 {
-			if err != nil || len(waits) == 0 || e.timings.keeperEnds || !e.rest(ctx, hub, woken, waits) {
+			if err != nil || len(waits) == 0 || e.timings.keeperEnds || !e.rest(ctx, hub, mine, waits) {
 				return err
 			}
 			continue
@@ -239,14 +235,14 @@ const restFor = time.Minute
 
 // rest waits for the end of one of waits, which no hook tells when the process was
 // killed: with no Epic open, no other process of corex would see it. It is false
-// when there is nothing to come back to, or when somebody started another keeper,
-// which waits for this one to end and looks at every record itself.
-func (e Env) rest(ctx context.Context, hub, woken string, waits []taskWait) bool {
+// when there is nothing to come back to, or when another keeper waits for the place
+// of this one, whose word is mine: that one looks at every record itself.
+func (e Env) rest(ctx context.Context, hub, mine string, waits []taskWait) bool {
 	for until := e.Now().Add(restFor); e.Now().Before(until); {
 		if !sleep(ctx, e.awaitInterval()) {
 			return false
 		}
-		if now, err := e.Store.ProjectKeeperWoken(hub); err != nil || now != woken {
+		if now, err := e.Store.ProjectKeeperWoken(hub); err != nil || now != mine {
 			return false
 		}
 		if slices.ContainsFunc(waits, e.over) {
@@ -257,15 +253,20 @@ func (e Env) rest(ctx context.Context, hub, woken string, waits []taskWait) bool
 	return true
 }
 
-// becomeKeeper waits to be the keeper of hub. It fails with context.Canceled at
-// once when another waits already.
-func (e Env) becomeKeeper(ctx context.Context, hub string) (func(), error) {
+// becomeKeeper waits to be the keeper of hub, and has the one that is give its place
+// up when it rests; mine is the word it left for that (WakeProjectKeeper). It fails
+// with context.Canceled at once when another waits already.
+func (e Env) becomeKeeper(ctx context.Context, hub string) (unlock func(), mine string, err error) {
 	next, err := e.Store.LockNextProjectKeeper(hub)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer next()
-	return e.Store.LockProjectKeeper(ctx, hub)
+	if mine, err = e.Store.WakeProjectKeeper(hub); err != nil {
+		return nil, "", err
+	}
+	unlock, err = e.Store.LockProjectKeeper(ctx, hub)
+	return unlock, mine, err
 }
 
 // owedOpenings is the work of the projects of hub now, in the order it is done.

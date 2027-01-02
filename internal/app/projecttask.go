@@ -77,8 +77,9 @@ func ParseTaskRef(s string) (r TaskRef, err error) {
 }
 
 // projectTask is a message to a project, the entry that settled it (0 for none),
-// the last word on the way that somebody wrote about it (0 for none; corex's own do
-// not count), and the Epics opened for it.
+// the last word on the way that its project's Coordinator wrote about it (0 for none;
+// what anybody else writes, corex too, says nothing of who is at work), and the Epics
+// opened for it.
 type projectTask struct {
 	store.HubInboxEntry
 	Answer int64
@@ -163,11 +164,16 @@ func (e Env) projectTasks(dir string) (projectTasks, error) {
 	if err != nil {
 		return k, fmt.Errorf("the messages in the inbox of %s: %w", dir, err)
 	}
-	answers, words := map[int64]int64{}, map[int64]int64{}
+	type wordOf struct {
+		task    int64
+		project string
+	}
+	answers, words := map[int64]int64{}, map[wordOf]int64{}
 	for _, x := range all {
 		k.said[x.DedupeKey] = true
-		if x.InReplyTo != 0 && x.OnTheWay && x.By != adapterHandle {
-			words[x.InReplyTo] = max(words[x.InReplyTo], x.Seq)
+		if x.InReplyTo != 0 && x.OnTheWay && x.FromProject != "" && x.By != adapterHandle {
+			of := wordOf{x.InReplyTo, x.FromProject}
+			words[of] = max(words[of], x.Seq)
 		}
 		if x.InReplyTo != 0 && !x.OnTheWay && answers[x.InReplyTo] == 0 {
 			answers[x.InReplyTo] = x.Seq
@@ -175,7 +181,7 @@ func (e Env) projectTasks(dir string) (projectTasks, error) {
 	}
 	for _, x := range all {
 		if x.Project != "" && x.InReplyTo == 0 {
-			k.tasks = append(k.tasks, projectTask{HubInboxEntry: x, Answer: answers[x.Seq], Word: words[x.Seq], Epics: byTask[x.Seq]})
+			k.tasks = append(k.tasks, projectTask{HubInboxEntry: x, Answer: answers[x.Seq], Word: words[wordOf{x.Seq, x.Project}], Epics: byTask[x.Seq]})
 		}
 	}
 	return k, nil

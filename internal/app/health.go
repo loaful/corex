@@ -428,8 +428,10 @@ func quotedDetail(detail string) string {
 }
 
 // doorbellComing reports whether a doorbell is on its way to the live agent rec:
-// mail that wakes it is unread, and nothing has told it of that mail yet. One that
-// was told and did not read is not rung for it again.
+// mail that wakes it is unread, and no turn of it has run since it was told of that
+// mail, or nothing has told it yet. A doorbell counts as rung before the turn that
+// it starts is recorded, and one that was told in a turn and did not read is not
+// rung for it again.
 func (e Env) doorbellComing(rec agent) (bool, error) {
 	root, h := e.Paths.Root(), string(rec.Handle)
 	ids, err := amq.Unread(root, h)
@@ -440,8 +442,10 @@ func (e Env) doorbellComing(rec agent) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	turn := e.readTurn(rec)
+	starting := turn != nil && turn.Phase == core.TurnIdle && told.At.After(turn.At)
 	for _, id := range ids {
-		if told.IDs[id] {
+		if told.IDs[id] && !starting {
 			continue
 		}
 		x, err := amq.ReadHeader(root, h, amq.BoxUnread, id)
