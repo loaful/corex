@@ -1,6 +1,6 @@
 # rex-amq-adapter Repository Audit (agy-01)
 
-Target: `/Users/est9/EstProjects/rex-amq-adapter` at `main` (`f86e7a195b3442c381434220f737b8d0561e61f5`).
+Target: `/Users/dev1/EstProjects/rex-amq-adapter` at `main` (`f86e7a195b3442c381434220f737b8d0561e61f5`).
 Scope: All nine dimensions (`Security`, `Performance`, `Accessibility`, `Maintainability`, `Scalability`, `Architecture`, `Documentation`, `Testing`, `Automation`), ranked by severity (`Critical` to `Low`).
 
 ## SEC-1 Managed mail flag-parsing differential permits gateway bypass across outbound and inbound verbs
