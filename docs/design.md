@@ -1019,9 +1019,8 @@ gateway.
   answer came and the one that asked stopped with it. The watcher keeps
   `epic_stands_still` in the Hub's inbox, which rings the owner, when an
   obligation is open between two of the Epic's members, none of them works,
-  and nothing has moved for 30 minutes (`StandsStillAfter`, set at build time
-  only), or for 90 while an agent has a command running in the background
-  (`backgroundPatience`). The row says who owes what to whom and since when, and how the last
+  and either an event says that the one whose move it is will not move, or nothing has
+  moved for long. The row says who owes what to whom and since when, and how the last
   turn of the agent that owes ended when its own record says so: the error
   its transcript ends in, its stop hook's error or limit, or its departure.
   It names, quoted, what still runs in the background.
@@ -1035,9 +1034,22 @@ gateway.
   `status` may be a word on the way and settles nothing.
   No agent is written to, started, or ended for it: this is a glance for the
   owner, who decides.
+  - An event tells it at the watcher's next look (`stops`): the stop hook of the one
+    whose move it is reported an error or a limit, or it left. It does not while a
+    doorbell is on its way to a member (`doorbellComing`): the mail about that very
+    error wakes the lead, and the owner hears only when the lead's turn ended with
+    nobody at work. Nor does it while an agent has a command running. The row is kept
+    once for the agent, the cause, and the request, so it does not come again when the
+    agent goes on and stops for the same. What stops the lead has rows of its own
+    (`lead_turn_error`, `lead_turn_limit`, `lead_departed`), and no second one here.
+  - Time tells the rest, after 30 minutes (`StandsStillAfter`, set at build time only),
+    or 90 while an agent has a command running in the background (`backgroundPatience`).
+    No event tells of a turn that ended well without the answer, of a harness that
+    hangs in its turn, of an error that no hook reported (its transcript may still
+    show it), or of a doorbell that never lands.
   - A move is a request, an adoption or departure, a turn's start or end
     (`turn/`), a new transcript row, or the owner's word to the Epic. One row
-    is kept per standstill: none while the newest one is younger than the last
+    is kept per standstill that time tells: none while the newest one is younger than the last
     move.
   - An agent works while it is in a turn or while a call in a quiet turn has no
     result. A command it left running may be a job the Epic waits for or a

@@ -219,6 +219,184 @@ func TestAnEpicThatStandsStillIsToldToItsOwnerOnce(t *testing.T) {
 	}
 }
 
+// rung has the doorbells of h land: it was told of all its mail, read or not.
+func (w *stillWorld) rung(h core.Handle) {
+	w.t.Helper()
+	ids, err := amq.Unread(w.Paths.Root(), string(h))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	must(w.t, w.Store.SetAnnounced(h, ids, w.clock))
+}
+
+// fails ends a turn of h in an error, as its stop hook records it.
+func (w *stillWorld) fails(h core.Handle) {
+	w.t.Helper()
+	must(w.t, w.Store.PutTurnError(h, store.TurnError{At: w.clock, By: turnKey(recordOf(w.t, w.Env, h)), Detail: "API Error: 529"}))
+	w.turn(h, core.TurnIdle)
+}
+
+// works starts a turn of h, which ends the mark of its last one.
+func (w *stillWorld) works(h core.Handle) {
+	w.t.Helper()
+	w.clock = w.clock.Add(time.Second)
+	must(w.t, w.Store.ClearTurnError(h))
+	w.rung(h)
+	w.turn(h, core.TurnWorking)
+	w.clock = w.clock.Add(time.Second)
+}
+
+// A reviewer whose turn ends in an error is told to the Epic's owner when nobody is
+// left who would go on: not while the mail about it is on its way to the lead, nor
+// while the lead works on it, and as soon as the lead's turn has ended. It is not told
+// again when the reviewer goes on and stops for the same, and is for another request.
+func TestAnErrorTellsOfAStandstillAtOnce(t *testing.T) {
+	w := newStillWorld(t)
+	needsFake(t, w.Env)
+	w.works("codex-02")
+	if err := w.sendSystem(context.Background(), "codex-02", "codex-01", "codex-02: turn_error", "its turn ended in an error"); err != nil {
+		t.Fatal(err)
+	}
+	w.fails("codex-02")
+	if got := w.heard(); len(got) != 0 {
+		t.Fatalf("told while the lead's doorbell is on its way: %q", got)
+	}
+	w.works("codex-01")
+	if got := w.heard(); len(got) != 0 {
+		t.Fatalf("told while the lead works: %q", got)
+	}
+	w.turn("codex-01", core.TurnIdle)
+	got := w.heard()
+	if len(got) != 1 {
+		t.Fatalf("told %d times once the lead's turn ended, want once: %q", len(got), got)
+	}
+	for _, want := range []string{"codex-02 (reviewer) has owed codex-01 (implementer) an answer", "Its last turn ended in an error at ", "API Error: 529"} {
+		if !strings.Contains(got[0], want) {
+			t.Errorf("the row does not say %q:\n%s", want, got[0])
+		}
+	}
+	rows, _ := attentionRows(t, w.Env, w.hub)
+	if by := rows[len(rows)-1].By; by != "codex-02" {
+		t.Errorf("the row is by %s", by)
+	}
+
+	w.works("codex-02")
+	w.fails("codex-02")
+	for _, after := range []time.Duration{0, standsStillAfter + time.Minute, 5 * time.Hour} {
+		w.clock = w.clock.Add(after)
+		if got := w.heard(); len(got) != 1 {
+			t.Fatalf("told %d times %s after it stopped for the same: %q", len(got), after, got)
+		}
+	}
+
+	if err := w.mailAs(context.Background(), "codex-01", "codex-02", "todo", "Review S2", "the range", 0); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := amq.Unread(w.Paths.Root(), "codex-02")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.ref = ids[len(ids)-1]
+	w.asked = w.clock
+	w.owes("codex-02", "codex-01")
+	w.works("codex-02")
+	w.fails("codex-02")
+	if got := w.heard(); len(got) != 2 {
+		t.Errorf("told %d times after it stopped over another request, want 2: %q", len(got), got)
+	}
+}
+
+// A reviewer that left is told of at once too; a command left running may be the
+// work, so it waits for that as long as any standstill does.
+func TestALeaveTellsOfAStandstillAtOnce(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a command runs=%v", running), func(t *testing.T) {
+			w := newStillWorld(t)
+			if running {
+				w.Env.Children = func(int) ([]child, error) { return []child{{"testserver", 2 * time.Minute}}, nil }
+			}
+			must(t, putSeed(w.Store, departed(seedOf(recordOf(t, w.Env, "codex-02")), w.clock)))
+			w.rung("codex-01")
+			got := w.heard()
+			if running {
+				if len(got) != 0 {
+					t.Fatalf("told with a command running: %q", got)
+				}
+				w.clock = w.clock.Add(backgroundPatience * standsStillAfter)
+				got = w.heard()
+			}
+			if len(got) != 1 || !strings.Contains(got[0], "It left at ") {
+				t.Errorf("told %d times, want once that it left: %q", len(got), got)
+			}
+			w.clock = w.clock.Add(5 * time.Hour)
+			if got := w.heard(); len(got) != 1 {
+				t.Errorf("told again with nothing moved: %q", got)
+			}
+		})
+	}
+}
+
+// What stops the lead has a row of its own at once, and no second one for the
+// standstill, however long that lasts.
+func TestAnErrorOfTheLeadIsToldOnce(t *testing.T) {
+	w := newStillWorld(t)
+	w.replies("review_response")
+	w.works("codex-01")
+	w.fails("codex-01")
+	for range 2 {
+		if got := w.heard(); len(got) != 0 {
+			t.Fatalf("told of a standstill beside the lead's own error: %q", got)
+		}
+		w.clock = w.clock.Add(standsStillAfter + time.Minute)
+	}
+	rows, _ := attentionRows(t, w.Env, w.hub)
+	if len(rows) != 1 || rows[0].Subject != attentionLeadError {
+		t.Errorf("the owner has %+v, want the lead's error alone", rows)
+	}
+}
+
+// What only StandsStillAfter tells of a standstill, since no event does.
+func TestWhatOnlyTimeTellsOfAStandstill(t *testing.T) {
+	for name, set := range map[string]func(w *stillWorld){
+		"a turn that ended well without the answer": func(w *stillWorld) {
+			w.works("codex-02")
+			w.turn("codex-02", core.TurnIdle)
+		},
+		"a harness that hangs in its turn": func(w *stillWorld) {
+			w.works("codex-02")
+			w.rollout("codex-02", codexRowAt(w.clock, "reading"))
+		},
+		"an error that no hook reported": func(w *stillWorld) {
+			w.works("codex-02")
+			w.turn("codex-02", core.TurnIdle)
+			w.rollout("codex-02", codexIncomplete(w.clock))
+		},
+		"a doorbell that never lands": func(w *stillWorld) {
+			w.works("codex-02")
+			if err := w.sendSystem(context.Background(), "codex-02", "codex-01", "codex-02: turn_error", "its turn ended in an error"); err != nil {
+				w.t.Fatal(err)
+			}
+			w.fails("codex-02")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newStillWorld(t)
+			set(w)
+			stopped := w.clock
+			for _, after := range []time.Duration{time.Second, standsStillAfter - time.Second} {
+				w.clock = stopped.Add(after)
+				if got := w.heard(); len(got) != 0 {
+					t.Fatalf("told %s after it: %q", after, got)
+				}
+			}
+			w.clock = stopped.Add(standsStillAfter)
+			if got := w.heard(); len(got) != 1 {
+				t.Errorf("told %d times after %s, want once: %q", len(got), standsStillAfter, got)
+			}
+		})
+	}
+}
+
 // A review that answers a todo leaves it open for amq, which closes one only on
 // a status labelled done. Once the lead has the answer the move is its own: the
 // owner still hears that the Epic stands still, as soon as ever, and that it is
