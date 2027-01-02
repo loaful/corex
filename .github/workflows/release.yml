@@ -79,6 +79,16 @@ jobs:
           path: dist
           run-id: ${{ needs.verify.outputs.run_id }}
           github-token: ${{ github.token }}
+      # Before anything of these files runs: a run of full.yml that was done
+      # again after the approval has other files under the same version.
+      - name: check that the tag pins these files
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # checkout can leave the tag lightweight, without its message
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          git tag -l "$TAG" --format='%(contents)' | scripts/check-release-pin.sh dist/SHA256SUMS
       - name: check that the device tests, if any, ran on these files
         env:
           GH_TOKEN: ${{ github.token }}
@@ -110,8 +120,6 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          # checkout can leave the tag lightweight, without its message
-          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
           git tag -l "$TAG" --format='%(contents:body)' > notes.md
           # Only what SHA256SUMS lists and matches; anything else in dist/ stays out.
           names=$(cd dist && sha256sum --strict -c SHA256SUMS | sed -n 's/: OK$//p')

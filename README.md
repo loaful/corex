@@ -1312,13 +1312,23 @@ run `make hil` on that commit and record it as the commit status `hil`, whose
 description names the candidate and its files: `rc.N sha256:<the first 12
 digits of the SHA-256 of SHA256SUMS>, <device>: <result>`, or
 `rc.N skipped: <why>`. When something fails, fix it on `main` and push the
-next `-rc.N` there. When both are green, tag the same commit `vX.Y.Z`, annotated, with the release notes as
-the message's body (`git tag -a vX.Y.Z -F notes.txt`, subject line `vX.Y.Z`),
-run `scripts/verify-promote.sh vX.Y.Z`, and push the tag. `release.yml` makes
+next `-rc.N` there. When both are green, tag the same commit `vX.Y.Z`,
+annotated (`git tag -a vX.Y.Z -F message.txt`). The message pins the files that
+were approved and carries the release notes as its body:
+
+```text
+vX.Y.Z
+{"asset_manifest_sha256":"<the SHA-256 of the candidate's SHA256SUMS>"}
+
+<the release notes>
+```
+
+Then run `scripts/verify-promote.sh vX.Y.Z`, and push the tag. `release.yml` makes
 the same check again: the tag is on the highest candidate, whose `full.yml`
 run is green and still has its files, and `hil` succeeded. It publishes the
 files that `SHA256SUMS` lists, from the upload it checked, or fails when a
-rerun replaced that upload or `hil` names other files. A published tag
+rerun replaced that upload, when the message does not pin that `SHA256SUMS`
+(`scripts/check-release-pin.sh`), or when `hil` names other files. A published tag
 never moves; a later fix is the next patch version.
 
 Enable the repository's hooks once with `git config core.hooksPath .githooks`:
