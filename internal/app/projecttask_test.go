@@ -574,6 +574,42 @@ func TestAKeeperStartedDuringAnOpeningTakesItsPlace(t *testing.T) {
 	}
 }
 
+// A keeper of an earlier corex leaves its word even when another waits already, and
+// ends. The one that waited keeps its place all the same.
+func TestAKeeperDoesNotGiveWayToOneThatEnded(t *testing.T) {
+	w := newKeptProjects(t)
+	release, err := w.e.Store.LockProjectKeeper(t.Context(), w.hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type place struct {
+		unlock func()
+		mine   string
+		err    error
+	}
+	got := make(chan place)
+	go func() {
+		unlock, mine, err := w.e.becomeKeeper(t.Context(), w.hub)
+		got <- place{unlock, mine, err}
+	}()
+	before := ""
+	for ; before == ""; time.Sleep(time.Millisecond) {
+		before, _ = w.e.Store.ProjectKeeperWoken(w.hub)
+	}
+	if _, err := w.e.Store.WakeProjectKeeper(w.hub); err != nil { // as the earlier corex does
+		t.Fatal(err)
+	}
+	release()
+	p := <-got
+	if p.err != nil {
+		t.Fatal(p.err)
+	}
+	defer p.unlock()
+	if now, err := w.e.Store.ProjectKeeperWoken(w.hub); err != nil || now != p.mine {
+		t.Errorf("the keeper's word is %q (%v), not its own %q: it gives its place up", now, err, p.mine)
+	}
+}
+
 // An end sends back what no Epic was opened for, to its sender or whoever took
 // it over, tells the sender of the rest who is gone, and that one still gets its
 // result. What comes later, or came before, is as in a project with none.
