@@ -373,6 +373,7 @@ func TestARefusedOpeningIsTriedAgain(t *testing.T) {
 	// With no session of the Hub open there is no place for a tab; the next
 	// personal agent makes one, and what waited opens the Coordinator there.
 	w.leave(t)
+	w.reads(t, p1.Agent.Handle) // why nobody was opened for its first task
 	leaveProject(t, w.e, "block:b")
 	w.term.mu.Lock()
 	w.term.killed = []string{"session:s"}

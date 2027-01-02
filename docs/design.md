@@ -2906,7 +2906,8 @@ answer to the task under a dedupe key of its own, so it is said once whoever loo
 | all of its Epics are closed | where each stands, and what its lead last handed back | `result:<seq>` | yes |
 | the appointment ended, and no Epic was opened for it | it was not done | `result:<seq>` | yes |
 | the appointment ended while an Epic is open | who is gone, and `hub take <epic>` | `gone:<seq>` | no |
-| neither an answer nor an Epic, and no Coordinator is there or about to come | that it is gone, or why none could be opened; the desktop is told too, once its owner heard it (`tellsDesktop`) | `left:<seq>:<word>` | no |
+| neither an answer nor an Epic, and the Coordinator that read it is gone with no other about to come | that it is gone; the desktop is told too, once its owner heard it (`tellsDesktop`) | `left:<seq>:<word>` | no |
+| nobody read it, and no Coordinator could be opened | why; the desktop already shows the task itself | `unopened:<seq>:<word>` | no |
 | neither an answer nor an Epic, and the Coordinator's turn ended in an error or at a limit after the task came, with no doorbell on its way | how its turn ended; the desktop too | `stopped:<seq>:<word>` | no |
 
 An entry that does not settle its task says `on_the_way`, as does a `hub reply` to
@@ -2922,7 +2923,7 @@ sweep of the Hub (`HubSweep`) say what one that died left. An end records the la
 so is one kept before the appointment, or sent with `--informs`.
 
 No clock decides that nobody takes a task up (`unattended`): an event does. `<word>`
-in those two keys is the inbox number of the last reply on the way, 0 for none, so a
+in those keys is the inbox number of the last reply on the way, 0 for none, so a
 Coordinator that goes on and stops again is told once, and one that said that it is on
 the task and then stops is told anew. A stop hook that reports an error or a limit of a
 Coordinator starts the keeper (`coordinatorStopped`). A process that is killed runs no
