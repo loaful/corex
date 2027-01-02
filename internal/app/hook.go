@@ -284,7 +284,7 @@ func (e Env) sessionStart(ctx context.Context, kind core.Kind, loc Location, in 
 	if merr == nil && len(unread) > 0 {
 		// Mark only the ids rendered in this start notice, never a re-listed
 		// inbox that could include mail arriving after render (G9).
-		e.markAnnounced(ctx, e.Paths.Root(), a.Agent, admittedIDs(unread))
+		e.markAnnounced(ctx, e.Paths.Root(), a.Agent, admittedIDs(unread), e.Now())
 	}
 	return r, nil
 }
