@@ -2474,7 +2474,7 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 │       ├── desks/<sha256(hub dir)[:24]>/<sha256(project)[:24]>/appointment.json  the user's word that the project has a Coordinator, or had one
 │       ├── desks/<sha256(hub dir)[:24]>/<sha256(project)[:24]>/opening.json  the last Coordinator opened there, or why none was
 │       ├── desks/<sha256(hub dir)[:24]>/requests/<seq>.json  who took over the result of the task <seq> (hub take --request)
-│       ├── desks/<sha256(hub dir)[:24]>/keeper.lock, keeper-next.lock, keeper-wake  held by the Hub's project keeper, by the one that waits for it, and written by each start of one
+│       ├── desks/<sha256(hub dir)[:24]>/keeper.lock, keeper-next.lock, keeper-wake  held by the Hub's project keeper, by the one that waits for it, and the word of the last one that waited
 │       ├── sessions/<session_id>/view.json  the session's view, written whole by its watcher, with the lead's narrative and progress (epic progress)
 │       ├── sessions/<session_id>/crew.json  the crew the session works as (agent join CREW, epic open --crew)
 │       ├── sessions/<session_id>/policy.json the session's policy: Hub or Epic, lead_role and lead_handle, external writes (epic open)
@@ -2923,15 +2923,17 @@ sweep of the Hub (`HubSweep`) say what one that died left. An end records the la
 so is one kept before the appointment, or sent with `--informs`.
 
 No clock decides that nobody takes a task up (`unattended`): an event does. `<word>`
-in those keys is the inbox number of the last reply on the way, 0 for none, so a
+in those keys is the inbox number of the Coordinator's last reply on the way, 0 for none, so a
 Coordinator that goes on and stops again is told once, and one that said that it is on
 the task and then stops is told anew. A stop hook that reports an error or a limit of a
 Coordinator starts the keeper (`coordinatorStopped`). A process that is killed runs no
 hook, and with no Epic open no other process of corex runs; so while a task waits for a
 Coordinator the keeper rests and watches that process (`rest`). It watches the process
 and not the lease, which a harness gives up and takes again when its conversation is
-cleared. A keeper that is started meanwhile takes its place. A doorbell is on its way
-while mail that wakes the agent is unread and no hook or waker has told it of that mail
+cleared. A keeper that is started meanwhile takes its place: it leaves a word of its own
+in `keeper-wake`, and the one that rests ends when it reads another word than its own. A
+doorbell is on its way while mail that wakes the agent is unread, and either no hook or
+waker has told it of that mail, or no turn of it was recorded since one did
 (`doorbellComing`). Nothing tells of a Coordinator whose turn ends well and that forgets a
 task: the task stays on the project's list and in its start notice.
 

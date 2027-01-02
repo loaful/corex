@@ -325,6 +325,14 @@ func TestATaskWhoseCoordinatorStoppedIsTold(t *testing.T) {
 	if _, words := w.words(t, mine); len(words) != 3 {
 		t.Errorf("after its word the Coordinator stopped, and the sender has %d words, want that one and two of corex's", len(words))
 	}
+	if _, err := w.replyKind(t, w.user(), mine, "it waits for the key", store.ReplyProgress); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.e.HubSweep(t.Context(), w.key())
+	w.procs.Wait()
+	if _, words := w.words(t, mine); len(words) != 4 {
+		t.Errorf("the user said something about a task told of, and the sender has %d words, want that one more", len(words))
+	}
 }
 
 // A Coordinator that stopped with a doorbell on its way goes on by itself: nobody is
@@ -347,6 +355,12 @@ func TestADoorbellOnItsWayIsNoEndOfATask(t *testing.T) {
 		t.Fatalf("the Coordinator's mail: %v %v", ids, err)
 	}
 	must(t, w.e.Store.SetAnnounced(coord.Agent.Handle, ids, w.e.Now()))
+	_ = w.e.HubSweep(t.Context(), w.key())
+	w.procs.Wait()
+	if _, words := w.words(t, seq); len(words) != 0 {
+		t.Fatalf("the doorbell was typed and its turn not recorded yet, and the sender was told: %+v", words)
+	}
+	w.goesOn(t, "block:a")
 	w.stops(t, "block:a", "error")
 	if _, words := w.words(t, seq); len(words) != 1 {
 		t.Errorf("the doorbell rang, the turn ended in an error, and the sender has %d words, want 1", len(words))
@@ -508,7 +522,7 @@ func TestAKeeperThatRestsGivesItsPlace(t *testing.T) {
 	}
 	w.procs.Wait()
 	waits := []taskWait{{handle: coord.Agent.Handle, server: fakeServer, incarnation: store.Incarnation{PID: os.Getpid()}}}
-	if err := w.e.Store.WakeProjectKeeper("/gone", w.e.Now()); err != nil {
+	if _, err := w.e.Store.WakeProjectKeeper("/gone"); err != nil {
 		t.Fatal(err)
 	}
 	if w.e.rest(t.Context(), "/gone", "", waits) {
@@ -516,6 +530,47 @@ func TestAKeeperThatRestsGivesItsPlace(t *testing.T) {
 	}
 	if w.e.rest(t.Context(), "/never", "", waits) {
 		t.Error("it rests on with no records")
+	}
+}
+
+// A keeper that is started while another opens a Coordinator, as the sweep of that one's
+// own start does, takes the place of the first once that rests: neither stays for the
+// other.
+func TestAKeeperStartedDuringAnOpeningTakesItsPlace(t *testing.T) {
+	w := newKeptProjects(t)
+	openAt(t, w.e, w.term, "block:b", "s2", w.hub)
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
+	asker := w.at(t, "block:b")
+	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
+	w.leave(t)
+	w.e.timings.keeperEnds = false
+	second := w.e
+	second.timings.keeperEnds = true
+	w.start = func(l launch) {
+		w.procs.Go(func() {
+			if err := second.KeepProjects(t.Context(), w.hub); err != nil {
+				t.Errorf("the second keeper: %v", err)
+			}
+		})
+		for waits := false; !waits; time.Sleep(time.Millisecond) {
+			free, err := w.e.Store.LockNextProjectKeeper(w.hub)
+			if waits = err != nil; !waits {
+				free()
+			}
+		}
+		w.adopt(t, l)
+	}
+	w.task(t, asker, "one")
+	ended := make(chan struct{})
+	go func() { w.procs.Wait(); close(ended) }()
+	select {
+	case <-ended:
+	case <-time.After(20 * time.Second):
+		_ = os.RemoveAll(w.e.Paths.Extensions()) // no records, so no keeper
+		t.Fatal("both keepers go on")
+	}
+	if a := w.holder(t, "alpha"); !a.Live() || a.Role != core.CoordinatorRole {
+		t.Errorf("nobody was opened: %+v", a)
 	}
 }
 
