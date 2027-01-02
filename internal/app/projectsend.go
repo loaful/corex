@@ -31,8 +31,7 @@ type ProjectSendRequest struct {
 	Asked   string
 	OpID    string
 	// Informs: the message only informs the project: it asks for no answer, opens
-	// no Coordinator, starts no ten-minute clock, and is not listed as
-	// unanswered.
+	// no Coordinator, and is not listed as unanswered.
 	Informs bool
 	DryRun  bool
 }

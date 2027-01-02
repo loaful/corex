@@ -322,6 +322,7 @@ func (e Env) ring(ctx context.Context, r InjectRequest, rec agent, snap activity
 	}
 	// One write, bracketed: Codex treats a burst of typed text followed by
 	// Enter as a paste and swallows the Enter.
+	typed := e.Now()
 	if err := e.Rex.Write(ctx, rec.BlockID, bracketedPasteStart+doorbell+bracketedPasteEnd+"\r"); err != nil {
 		return rexOutcome(err)
 	}
@@ -329,7 +330,7 @@ func (e Env) ring(ctx context.Context, r InjectRequest, rec agent, snap activity
 	defer cancel()
 	o := e.confirm(cctx, rec, doorbell, pre)
 	if o.Progress == core.Accepted {
-		e.markAnnounced(cctx, r.Root, rec, admittedIDs(wake))
+		e.markAnnounced(cctx, r.Root, rec, admittedIDs(wake), typed)
 	}
 	return o
 }
@@ -582,9 +583,10 @@ func (e Env) confirm(ctx context.Context, rec agent, doorbell string, pre confir
 
 // markAnnounced records ids as announced to rec, keeping only ids still
 // unread, while rec's handle still holds the lease rec was read with
-// (stillLeased). Failure to update the ledger only risks a repeated
-// announcement.
-func (e Env) markAnnounced(ctx context.Context, root string, rec agent, ids []string) {
+// (stillLeased). at is when rec was told, not when that was confirmed: the turn it
+// started may have ended by then (doorbellComing). Failure to update the ledger only
+// risks a repeated announcement.
+func (e Env) markAnnounced(ctx context.Context, root string, rec agent, ids []string, at time.Time) {
 	h := rec.Handle
 	unlock, err := e.Store.LockLedger(ctx, h)
 	if err != nil {
@@ -602,7 +604,7 @@ func (e Env) markAnnounced(ctx context.Context, root string, rec agent, ids []st
 	if err != nil {
 		return
 	}
-	_ = e.Store.SetAnnounced(h, core.MergeAnnounced(prior.IDs, ids, still), e.Now())
+	_ = e.Store.SetAnnounced(h, core.MergeAnnounced(prior.IDs, ids, still), later(prior.At, at))
 }
 
 // rexOutcome maps a rex failure: a vanished block is terminal for this

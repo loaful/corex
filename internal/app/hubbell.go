@@ -83,8 +83,8 @@ func (e Env) rings(x store.HubInboxEntry) bool {
 }
 
 // ringSuppression is why x, whose kind rings, rings nobody (HubRing.Suppressed),
-// "" when it does ring: it is a personal agent's own proposal, a word on the way
-// that the project's Coordinator looks after (quietWord), or a hand-back
+// "" when it does ring: it is a personal agent's own proposal, an answer to a
+// message that asked for none (quietWord), or a hand-back
 // or attention row of an Epic a client program opened, whose user hears it
 // there. An amendment of such an Epic still rings, since no client approves one.
 func (e Env) ringSuppression(x store.HubInboxEntry) string {
@@ -108,12 +108,11 @@ func (e Env) ringSuppression(x store.HubInboxEntry) string {
 	return ""
 }
 
-// quietWord is why x, a reply to a task, rings nobody (RingProgress), "" when it
-// rings: it is a word on the way (ReplyProgress), or an answer to a message that
-// only informs (Informs), and the project the message was sent to has a Coordinator
-// to look after it. The sender is rung by the settled answer to a task, by a
-// question, and by a word that it cannot be done; and corex's own words (late,
-// gone) ring too, which carry no Reply.
+// quietWord is why x rings nobody (RingProgress), "" when it rings: it answers a
+// message that only informs (Informs), which asked for nothing, and the project the
+// message was sent to has a Coordinator to look after it. Every word about a task
+// rings its sender, who waits for it: one on the way too, which says that the task
+// was taken up.
 func (e Env) quietWord(x store.HubInboxEntry) string {
 	if x.Kind != store.InboxMessage || x.InReplyTo == 0 || x.Reply != store.ReplyProgress && x.Reply != "" {
 		return ""
@@ -123,7 +122,7 @@ func (e Env) quietWord(x store.HubInboxEntry) string {
 		fmt.Fprintf(Diagnostics, "inbox entry %d: the message it answers: %v; it rings\n", x.Seq, err)
 		return ""
 	}
-	if !ok || got.Project == "" || x.Reply == "" && !got.Informs {
+	if !ok || got.Project == "" || !got.Informs {
 		return ""
 	}
 	there, err := e.coordinatorThere(core.Project{Hub: x.HubKey.Dir(), Name: got.Project}, got.Seq)

@@ -183,8 +183,7 @@ type appTimings struct {
 	awaitEpicMax     time.Duration
 	baseFetchTimeout time.Duration
 	openingFor       time.Duration
-	taskFor          time.Duration
-	// keeperEnds: a keeper with nothing left but a task that may be late ends.
+	// keeperEnds: a keeper with nothing left but a Coordinator to watch ends.
 	keeperEnds   bool
 	dialogStands time.Duration
 }

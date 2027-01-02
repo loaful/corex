@@ -59,8 +59,8 @@ func (e Env) showEntry(ctx context.Context, x store.HubInboxEntry, r *store.HubR
 
 // clickPane is where a click on x's notice leads, the zero Location for
 // nowhere or for a pane that cannot be found out: the notice is shown all the
-// same. That a task is late leads to whoever holds the project that has not taken
-// it up, whoever hears of it.
+// same. That nobody is at work on a task leads to the Coordinator that stopped,
+// whoever hears of it.
 func (e Env) clickPane(x store.HubInboxEntry, why noticeWhy, untold agent) Location {
 	switch {
 	case tellsDesktop(x):
