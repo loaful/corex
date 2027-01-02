@@ -50,8 +50,8 @@ An occurrence in the human queue has one slot, chosen from the endpoints that
 can be told. The slot is chosen, not sent: its endpoint reports the begin
 before anything leaves, and then what became of it. For an entry no agent can
 hear, the user's desktop stays silent once you report `accepted`; it shows the
-entry itself when you have not begun within 30 seconds of the choice, when 30
-more pass with no outcome, or when you report `uncertain`.
+entry itself when no endpoint has begun within 30 seconds, when 30 more pass
+after the begin with no outcome, or when you report `uncertain`.
 
 ```bash
 corex hub delivery <occurrence> --session <epic> --state begun --selection <token> --json

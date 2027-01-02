@@ -3333,15 +3333,17 @@ and when its Epic closed first.
 | The entry's delivery slot | The desktop |
 | --- | --- |
 | none: no endpoint is registered, none can be told, or the entry raises no occurrence (a message to a project) | shows it at once |
-| `chosen`, or `begun` with no outcome | leaves it to the endpoint for `endpointGrace` (30 s from the choice, then from the begin), then shows it |
-| `uncertain` | shows it at once |
+| `chosen`, or `begun` with no outcome | leaves it to the endpoint for `endpointGrace`: 30 s from when the user was owed the entry (`owed_at` of its ring) for a begin, and 30 s from the begin for an outcome; then shows it |
+| `uncertain`, or the occurrence was resolved without an accepted delivery | shows it at once |
 | `accepted` | stays silent |
 
 A desktop notice takes nothing from the slot: an endpoint that tells the user
-after its grace tells them a second time, and nobody is told never. The
-supervisor looks at the entry again when the grace ends. The entry waits on in
-the Hub's inbox (`store.HubWaits`, route `no_live_owner`) for an owner, whose
-next arrival rings it.
+after its grace tells them a second time, and nobody is told never. Choosing
+another endpoint starts no new wait, and each look of the supervisor decides
+again, so the desktop takes over within a look (`watchEvery`, 5 s) of the
+grace's end or of a report that ends it. The entry waits on in the Hub's inbox
+(`store.HubWaits`, route `no_live_owner`) for an owner, whose next arrival rings
+it.
 
 The desktop also shows an entry that has no one to ring: a notice (`hub
 notify`), an answer that names nobody, a message to the user its owner heard
