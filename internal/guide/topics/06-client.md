@@ -118,28 +118,18 @@ human queue at open; a `human_only` occurrence enters it at once.
 ```bash
 corex hub claim <occurrence> --session <epic> --json
 corex hub escalate <occurrence> --session <epic> --summary "needs the user's call" --checks-ok
-corex hub delivery <occurrence> --session <epic> --state begun --selection <token> --json
-corex hub delivery <occurrence> --session <epic> --state accepted --ref <id> --json
 ```
 
-An occurrence id is unique within its Epic alone: every Epic's first hand-back
-is `hand_back:1`. `--session` is the Epic it was read from (`session_id` in
-`epic state`, `session` in `hub watch`), and a program passes it on every call.
-Without it the id must be held by one Epic of the Hub; an id several hold,
-resolved or closed ones included, is refused `several_epics` with the Epics in
-`details.candidates`, and nothing changes. With it no other Epic is looked at:
-`no_intervention` when that Epic has no such occurrence, `epic_not_linked` when
-it is not the Hub's.
+An id is unique within its Epic alone (each has a `hand_back:1`): always pass
+`--session`, the Epic it was read from. Without it an id several Epics of the
+Hub hold, even closed, is refused `several_epics`.
 
 `hub escalate`, a route proving no owner, the owner's seat departing, the end
 of the turn that took it up (the claim binds the occurrence to that turn), and
 the ceiling (`hard_deadline`: 30 minutes from open, never extended) each
 escalate in one commit: the occurrence enters the human queue, `work_epoch`
 advances, the claim is cleared, a factual `handoff` is attached, and one slot
-is chosen from the endpoints that can be told. The slot is chosen, not sent:
-the endpoint's begin CAS names the slot's `selection` (from `epic state`)
-before anything leaves, then `--state accepted --ref <id>` or `--state
-uncertain`.
+is chosen from the endpoints that can be told (topic `endpoint`).
 
 ## Epics a client program opened
 
@@ -167,6 +157,6 @@ escalated or updated whatever the revision. Its `rev` only says whether your
 copy of that Epic is as new: not newer than your `state_seq`, no re-read;
 newer, or none held, re-read `epic state <session>`. A change may
 name an Epic the Hub no longer holds: the scoped read refuses it, drop it.
-Each intervention has an `id` stable within its Epic (`kind:occurrence`), `opened_at`,
+Each intervention has a stable `id` (`kind:occurrence`), `opened_at`,
 `status`, and when resolved `resolved_at` with `resolved_reason`; only corex
 resolves one. Both write nothing.
