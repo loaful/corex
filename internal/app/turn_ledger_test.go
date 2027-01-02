@@ -381,9 +381,10 @@ func TestTurnLedgerHookFiltersContinuingAndIncarnation(t *testing.T) {
 			t.Fatalf("continuing Stop must keep Phase=working Seq=1: got %+v ok=%v err=%v", tr, ok, err)
 		}
 
-		// Subsequent Stop without new mail settles to idle keeping Seq=1.
+		// The Stop of the turn that hook continued says so, and settles to idle
+		// keeping Seq=1.
 		*now = now.Add(time.Second)
-		r, err = e.Hook(context.Background(), EventStop, core.Agy, loc, HookInput{ConversationID: "conv-42", TerminationReason: "NO_TOOL_CALL"})
+		r, err = e.Hook(context.Background(), EventStop, core.Agy, loc, HookInput{ConversationID: "conv-42", TerminationReason: "NO_TOOL_CALL", ContinuationActive: true})
 		if err != nil || r.Notice != "" {
 			t.Fatalf("expected quiet Stop, got r=%+v err=%v", r, err)
 		}
