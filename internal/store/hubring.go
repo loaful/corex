@@ -119,7 +119,11 @@ type HubRing struct {
 	// zero while the seat cannot.
 	Seat     core.Seat `json:"seat,omitempty"`
 	SeatedAt time.Time `json:"seated_at,omitzero"`
-	ShownAt  time.Time `json:"shown_at,omitzero"`
+	// OwedAt is when the user was first owed the entry while an endpoint could
+	// still tell them: what the desktop waits for that endpoint is counted from
+	// it, whichever endpoints are chosen in between.
+	OwedAt  time.Time `json:"owed_at,omitzero"`
+	ShownAt time.Time `json:"shown_at,omitzero"`
 }
 
 // State is r's state: suppressed, else its last send's (attempted while it

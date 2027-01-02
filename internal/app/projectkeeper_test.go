@@ -541,6 +541,9 @@ func TestTheNextKeeperTellsWhatAPauseOwes(t *testing.T) {
 		}
 	}
 	w.settled(t, "after the next keeper", 0, 1)
+	if waits, err := w.e.Store.HubWaits(noticeHub(w.hub)); err != nil || !slices.Contains(waits, x.Seq) {
+		t.Errorf("what the pause owes waits for the next holder: %v %v, want entry %d", waits, err, x.Seq)
+	}
 }
 
 // An end waits for the agent that starts as it is given, who is a personal

@@ -98,21 +98,91 @@ func TestTheDesktopTellsWhatNoEndpointTold(t *testing.T) {
 	}
 }
 
-// The supervisor looks at an entry again when its endpoint's grace ends, not
-// after the backoff of a ring that failed.
-func TestTheSupervisorComesBackWhenTheGraceEnds(t *testing.T) {
-	e, now, shown, ask, _, hub := unheardWorld(t)
-	x := ask()
-	start := *now
-	tracker := newAttentionRingTracker()
-	e.reconcileHubLocal(context.Background(), hub, tracker)
-	if st := tracker.rows[x.DedupeKey]; st.attempts != 0 || !st.nextTry.Equal(start.Add(endpointGrace)) {
-		t.Fatalf("the next look: %+v, want %v with nothing failed", st, start.Add(endpointGrace))
+// looks runs the supervisor's looks at the Hub, one every watchEvery, for d.
+func looks(e Env, hub string, now *time.Time, tracker *attentionRingTracker, d time.Duration) {
+	for end := now.Add(d); now.Before(end); {
+		*now = now.Add(watchEvery)
+		e.reconcileHubLocal(context.Background(), hub, tracker)
 	}
-	*now = start.Add(endpointGrace)
-	e.reconcileHubLocal(context.Background(), hub, tracker)
-	if len(*shown) != 1 || !strings.Contains((*shown)[0], "No live agent owns this Epic.") {
-		t.Fatalf("shown %q, want the one notice", *shown)
+}
+
+// The supervisor decides again at every look while an entry is left to its
+// endpoint: the desktop takes over within a look of the grace's end, of a report
+// that ends it sooner, and of the occurrence being resolved, which no endpoint
+// may report any more.
+func TestTheSupervisorDecidesAgainWhileAnEndpointMayTell(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		does func(t *testing.T, e Env, hub, session string, it store.Intervention)
+		by   time.Duration
+	}{
+		{"nothing", nil, endpointGrace},
+		{"uncertain", func(t *testing.T, e Env, hub, session string, it store.Intervention) {
+			for _, r := range []DeliveryRequest{{State: store.SlotBegun, Selection: it.Delivery.Selection}, {State: store.SlotUncertain}} {
+				r.Hub, r.Occurrence = hub, it.ID
+				if _, err := e.ReportDelivery(context.Background(), noEnv, r); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, watchEvery},
+		{"resolved", func(t *testing.T, e Env, hub, session string, it store.Intervention) {
+			if _, err := e.resolveInterventions(context.Background(), session, e.Now(), func(store.Intervention) string { return resolveWithdrawn }); err != nil {
+				t.Fatal(err)
+			}
+		}, watchEvery},
+		{"the Epic closed", func(t *testing.T, e Env, hub, session string, it store.Intervention) {
+			closeLifecycle(t, e, core.SessionKey{Server: fakeServer, SessionID: session})
+		}, watchEvery},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, now, shown, ask, session, hub := unheardWorld(t)
+			tracker := newAttentionRingTracker()
+			x := ask()
+			looks(*e, hub, now, tracker, 2*watchEvery)
+			if len(*shown) != 0 {
+				t.Fatalf("shown %q while its endpoint may still tell", *shown)
+			}
+			left := c.by
+			if c.does == nil {
+				left -= 2 * watchEvery
+			} else {
+				c.does(t, *e, hub, session, rowIntervention(t, *e, session, store.InterventionLeadQuestion, x))
+			}
+			looks(*e, hub, now, tracker, left)
+			if len(*shown) != 1 {
+				t.Fatalf("%s later: shown %q, want the one notice", left, *shown)
+			}
+		})
+	}
+}
+
+// A slot that moves from endpoint to endpoint, none of which begins, starts no
+// new wait: the desktop has the entry once the one grace is over.
+func TestASlotThatKeepsMovingDoesNotHoldTheNoticeBack(t *testing.T) {
+	e, now, shown, ask, session, hub := unheardWorld(t)
+	ctx := context.Background()
+	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "other", Hub: hub, HumanSurface: true, Notify: NotifyAll}); err != nil {
+		t.Fatal(err)
+	}
+	tracker := newAttentionRingTracker()
+	x := ask()
+	chosen := map[string]bool{}
+	ids := []string{"notes", "other"}
+	for i := range 4 {
+		chosen[rowIntervention(t, *e, session, store.InterventionLeadQuestion, x).Delivery.Endpoint] = true
+		if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: ids[(i+1)%2], Hub: hub, PID: channelPID + i + 1}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.CloseEndpoint(ctx, EndpointRequest{ID: ids[i%2], Hub: hub}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.escalateDueInterventions(ctx, x.HubKey, e.Now()); err != nil {
+			t.Fatal(err)
+		}
+		looks(*e, hub, now, tracker, 2*watchEvery)
+	}
+	if len(chosen) != 2 || len(*shown) != 1 {
+		t.Fatalf("the slot was at %v, shown %q; want it moved and the one notice", chosen, *shown)
 	}
 }
 
@@ -253,6 +323,26 @@ func TestAChannelOwnerThatCannotHearLeavesItToTheUser(t *testing.T) {
 	}
 	if events != 1 {
 		t.Errorf("the journal told it %d times, want once", events)
+	}
+}
+
+// A channel owner that came back and was told between the look that found it
+// gone and the word to the user heard the entry: the user is told nothing.
+func TestAChannelOwnerToldMeanwhileLeavesTheDesktopSilent(t *testing.T) {
+	e, key, hub, _ := channelSeatWorld(t)
+	ctx := context.Background()
+	shown := onDesktop(&e)
+	openRingStore(t, e, hub)
+	if _, err := e.TakeEpic(ctx, noEnv, TakeRequest{Hub: hub, Session: key.SessionID, Force: true, Asked: "let notes own it"}); err != nil {
+		t.Fatal(err)
+	}
+	x := ringRow(t, e, key, hub, "back")
+	if o, err := e.ringOnce(ctx, x, true); err != nil || o.Status != ringDelivered {
+		t.Fatalf("the ring that reached it: %+v %v", o, err)
+	}
+	o, err := e.tellUser(ctx, x, ringOutcome{Status: ringWaiting, Route: routeNoLiveOwner, Unheard: true})
+	if err != nil || o.Status != ringDelivered || o.ToSeat != core.ChannelSeat("notes") || len(*shown) != 0 {
+		t.Fatalf("the look that found it gone: %+v %v, shown %q", o, err, *shown)
 	}
 }
 

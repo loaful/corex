@@ -121,9 +121,9 @@ type ringOutcome struct {
 	// say.
 	Unheard bool
 	Untold  agent
-	// RetryAt is when the desktop takes the entry over from the endpoint the
-	// human queue chose, unless that one told the user; zero for no such wait.
-	RetryAt time.Time
+	// LeftToEndpoint: an endpoint may still tell the user, so the desktop waits
+	// (endpointGrace). Nothing failed, and the next look decides again.
+	LeftToEndpoint bool
 }
 
 // settled reports whether the entry needs nothing more.
@@ -179,10 +179,11 @@ func (e Env) ringEntry(ctx context.Context, x store.HubInboxEntry, fresh bool) (
 }
 
 // endpointGrace is how long the desktop leaves an entry nobody heard to the
-// endpoint the human queue chose for it: to begin the delivery once it is
-// chosen, and to say that it went out once it began. An endpoint that runs
-// and does neither has told nobody, and the user is not left without the
-// notice; one that does so later tells them a second time.
+// endpoints the human queue chooses for it: from when the user was owed it
+// (HubRing.OwedAt) until one begins the delivery, and again from the begin
+// until it says that it went out. An endpoint that runs and does neither has
+// told nobody, and the user is not left without the notice; one that does so
+// later tells them a second time.
 const endpointGrace = 30 * time.Second
 
 // tellUser sees to it that the user hears of x, which no agent can hear (o):
@@ -212,10 +213,13 @@ func (e Env) tellUser(ctx context.Context, x store.HubInboxEntry, o ringOutcome)
 	} else if ok {
 		// Rung by another process since.
 		return ringOutcome{Status: ringDelivered, To: s.Target.Handle, MessageID: s.MessageID, Route: routeOwnerHeard}, e.Store.SetHubWait(x.HubKey, x.Seq, false)
+	} else if !r.SeatedAt.IsZero() {
+		return ringOutcome{Status: ringDelivered, ToSeat: r.Seat, Route: routeOwnerHeard}, e.Store.SetHubWait(x.HubKey, x.Seq, false)
 	}
 	closed := o.Route == routeEpicClosed
 	if r.ShownAt.IsZero() {
-		told, until, err := e.endpointTells(x)
+		now := e.Now().UTC()
+		told, until, err := e.endpointTells(x, cmp.Or(r.OwedAt, now))
 		if err != nil {
 			// A slot that cannot be read holds no notice back.
 			fmt.Fprintf(Diagnostics, "the delivery slot of inbox entry %d: %v\n", x.Seq, err)
@@ -225,8 +229,12 @@ func (e Env) tellUser(ctx context.Context, x store.HubInboxEntry, o ringOutcome)
 			if !closed {
 				return o, nil
 			}
-		case !closed && e.Now().Before(until):
-			o.RetryAt = until
+		case !closed && now.Before(until):
+			o.LeftToEndpoint = true
+			if r.OwedAt.IsZero() {
+				r.OwedAt = now
+				return o, e.Store.PutHubRing(r)
+			}
 			return o, nil
 		default:
 			why := noticeNoOwner
@@ -255,10 +263,11 @@ func (e Env) tellUser(ctx context.Context, x store.HubInboxEntry, o ringOutcome)
 
 // endpointTells reports whether an endpoint told the user of the occurrence x
 // raised (its delivery was accepted), and, while one may still do so, until
-// when the desktop leaves it to that endpoint. Both are zero when no endpoint
-// does: x raised no occurrence (a message to a project), none can be told, or
-// its outcome is not known, which is no word that the user was told.
-func (e Env) endpointTells(x store.HubInboxEntry) (told bool, until time.Time, err error) {
+// when the desktop leaves x, owed to the user since owed, to it. Both are zero
+// when no endpoint does: x raised no occurrence (a message to a project), none
+// can be told, the occurrence was resolved (no endpoint may report it any
+// more), or the outcome is not known, which is no word that the user was told.
+func (e Env) endpointTells(x store.HubInboxEntry, owed time.Time) (told bool, until time.Time, err error) {
 	if x.Epic == "" {
 		return false, time.Time{}, nil
 	}
@@ -274,16 +283,18 @@ func (e Env) endpointTells(x store.HubInboxEntry) (told bool, until time.Time, e
 			!(x.Kind == store.InboxHandBack && it.Kind == store.InterventionHandBack && it.HandBackSeq == x.HandBackSeq) {
 			continue
 		}
-		if it.Delivery == nil {
-			continue
-		}
-		switch d := *it.Delivery; d.State {
-		case store.SlotAccepted:
+		d := it.Delivery
+		switch {
+		case d == nil:
+		case d.State == store.SlotAccepted:
 			return true, time.Time{}, nil
-		case store.SlotChosen:
-			until = d.ChosenAt.Add(endpointGrace)
-		case store.SlotBegun:
-			if d.BegunAt != nil {
+		case it.Status != store.InterventionOpen:
+		case d.State == store.SlotChosen:
+			until = owed.Add(endpointGrace)
+		case d.State == store.SlotBegun && d.BegunAt != nil:
+			// A begin after the desktop's turn came buys no more time.
+			until = owed.Add(endpointGrace)
+			if d.BegunAt.Before(until) {
 				until = d.BegunAt.Add(endpointGrace)
 			}
 		}
@@ -1028,9 +1039,8 @@ func (e Env) sweepEntry(ctx context.Context, hub core.HubKey, x store.HubInboxEn
 		tracker.settle(x.DedupeKey)
 		return true
 	}
-	if !o.RetryAt.IsZero() && err == nil {
-		tracker.tryAt(x.DedupeKey, o.RetryAt)
-		return false
+	if o.LeftToEndpoint && err == nil {
+		return false // nothing failed: the next look asks again
 	}
 	tracker.recordFailure(x.DedupeKey, now)
 	return false
