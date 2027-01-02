@@ -25,17 +25,16 @@ import (
 // anybody (stops). Time does for the rest, when nothing has moved for
 // StandsStillAfter: a turn that ended well without the answer, a harness that hangs
 // or whose hook did not report an error, a doorbell that never lands. The session
-// watcher keeps it once
-// in the Epic's Hub inbox, which rings the Epic's owner; no agent of the Epic is
-// prodded, started, or ended.
+// watcher keeps it once in the Epic's Hub inbox, which rings the Epic's owner; no
+// agent of the Epic is prodded, started, or ended.
 // An Epic that waits for its owner (a hand-back, a question, a proposal, a
 // flare) or for the user at a prompt does not stand still. One with a command
 // left running may wait for it, or has a server that never ends: nothing tells
 // the two apart, so it stands still only after backgroundPatience times as long.
 
 // StandsStillAfter is how long nothing may move before the owner hears of a
-// standstill that no event tells, a duration. It is set at build time only (a test binary links its own with
-// -ldflags -X), as FenceRoot is.
+// standstill that no event tells, a duration. It is set at build time only (a test
+// binary links its own with -ldflags -X), as FenceRoot is.
 var StandsStillAfter = "30m"
 
 var standsStillAfter = builtDuration(StandsStillAfter)
