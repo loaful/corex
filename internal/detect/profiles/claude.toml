@@ -52,16 +52,17 @@ match = { regex = '^⚠\x{FE0F}? ?Claude Code will automatically block this requ
 # Trust screens save their answer for every later session in the folder, and
 # Enter picks whatever is preselected: "trust" in earlier versions, "No, exit"
 # since (Claude Code 2.1.358), which ends the session. A phrase over an empty
-# box is only transcript text (an agent quoting the dialog).
+# box is only transcript text (an agent quoting the dialog), and the folder
+# dialog, which comes before any box, is not one over a draft either.
 [[dialogs]]
 id = "claude.trust_folder"
 kind = "trust"
 trust = "folder"
 region = "whole"
-unless_box = ["empty"]
+unless_box = ["empty", "draft"]
 match = { any = [
-  # 2.1.358's question, which ends its row; Codex's goes on after it.
-  { line_regex = 'Trust this folder\?$' },
+  # 2.1.358's question, a row of its own; Codex's goes on after it.
+  { line_regex = '^ *Trust this folder\?$' },
   { contains = "Quick safety check: Is this a project you created or one you trust" },
   { contains = "Do you trust the files in this folder?" },
   { contains = "Yes, I trust this folder" },

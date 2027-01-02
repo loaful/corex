@@ -41,17 +41,18 @@ effect = "at_rest"
 # The question agy 1.6.7 asks in a folder its trustedWorkspaces does not name,
 # with "Yes, I trust this folder" preselected: Enter would save the trust. The
 # adapter starts agy with --settings carrying the folder's trust
-# (internal/trust), so the screen shows where that was not done. A phrase over
-# an empty box is only transcript text.
+# (internal/trust), so the screen shows where that was not done. The question
+# and the answer each fill a row of their own; over a box of any kind, or inside
+# another line, they are only text.
 [[dialogs]]
 id = "agy.trust_folder"
 kind = "trust"
 trust = "folder"
 region = "whole"
-unless_box = ["empty"]
+unless_box = ["empty", "draft"]
 match = { any = [
-  { contains = "Do you trust the contents of this project?" },
-  { contains = "Yes, I trust this folder" },
+  { line_regex = '^ *Do you trust the contents of this project\?$' },
+  { line_regex = '^(>| ) Yes, I trust this folder$' },
 ] }
 
 [[states]]

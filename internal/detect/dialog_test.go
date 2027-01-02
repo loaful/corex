@@ -46,7 +46,7 @@ func TestTodaysFolderTrustScreensAreReadByQuestionOrAnswer(t *testing.T) {
 	for name, tc := range map[string]struct{ kind, question, answer string }{
 		"rex-claude-trust-folder":       {"claude", "Trust this folder?", "Yes, I trust this folder"},
 		"rex-claude-trust-folder-hooks": {"claude", "Trust this folder?", "Yes, I trust this folder"},
-		"rex-agy-trust-folder":          {"agy", "Do you trust the contents of this project?", "Yes, I trust this folder"},
+		"rex-agy-trust-folder":          {"agy", "Do you trust the contents of this project?", "> Yes, I trust this folder"},
 	} {
 		vt := fixture(t, name)
 		for what, c := range map[string]struct{ drop, want string }{
@@ -83,7 +83,15 @@ func TestOrdinaryScreensAndQuotedPhrasesAreNotTrustScreens(t *testing.T) {
 		// A transcript quoting today's screens above an empty input box.
 		"claude screen quoted": {"claude", fixture(t, "rex-claude-trust-folder") + rule + "\n❯ \n" + rule + "\n"},
 		"agy screen quoted":    {"agy", fixture(t, "rex-agy-trust-folder") + fixture(t, "rex-agy-empty")},
-		"codex phrase on agy":  {"agy", "  Trust this folder?\n  /Users/x/project\n\n  > Yes, trust this folder\n    No, exit\n"},
+		// A draft that holds the question, and the question on a list in a
+		// transcript with no box on screen.
+		"claude draft":        {"claude", rule + "\n❯ Trust this folder?\n" + rule + "\n"},
+		"claude draft 2":      {"claude", rule + "\n❯ it says\n  Trust this folder?\n" + rule + "\n"},
+		"agy draft":           {"agy", rule + "\n> Do you trust the contents of this project?\n" + rule + "\n"},
+		"agy draft 2":         {"agy", rule + "\n> it says\n  Do you trust the contents of this project?\n" + rule + "\n"},
+		"claude listed":       {"claude", "To check:\n- Trust this folder?\n- the login\n"},
+		"agy listed":          {"agy", "To check:\n- Do you trust the contents of this project?\n- then answer Yes, I trust this folder\n- the login\n"},
+		"codex phrase on agy": {"agy", "  Trust this folder?\n  /Users/x/project\n\n  > Yes, trust this folder\n    No, exit\n"},
 	} {
 		if subject, got := trustOf(t, tc.kind, tc.screen); subject != "" {
 			t.Errorf("%s: detected %s %q", name, subject, got)
