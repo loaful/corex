@@ -60,6 +60,14 @@ func alias(fl cli.Flag, names ...string) cli.Flag {
 	return fl
 }
 
+// occurrenceEpic is the flag that says which Epic the occurrence a command
+// names is of, and severalEpics what the command does without it.
+func occurrenceEpic() cli.Flag {
+	return alias(f("session", cli.KindSessionID, "the Epic the occurrence is of: the session `epic state` shows it under; a program always names it (default: the one Epic of the Hub that has the id)"), "epic")
+}
+
+const severalEpics = "an id several Epics of the Hub hold is refused several_epics without --session, naming them in details.candidates (a closed Epic counts); with it, that Epic's occurrence is the one or none is (no_intervention)"
+
 func a(name string, k cli.Kind, required bool, help string) cli.Arg {
 	return cli.Arg{Name: name, Required: required, Value: cli.Value{Kind: k}, Help: help}
 }
@@ -842,46 +850,52 @@ func commands() []*cli.Command {
 		},
 		{
 			Path: path("hub", "claim"), Summary: "(a seat of the Hub) take the one claim on an open occurrence: no other seat holds it, and the human queue is not pushed while it stands",
-			Args:  []cli.Arg{a("intervention", cli.KindSingleLine, true, "the occurrence: its id as `epic state` names it")},
-			Flags: []cli.Flag{f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)")},
-			Tier:  cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
+			Args: []cli.Arg{a("intervention", cli.KindSingleLine, true, "the occurrence: its id as `epic state` names it, unique within its Epic alone")},
+			Flags: []cli.Flag{f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)"),
+				occurrenceEpic()},
+			Tier: cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result: "{hub, session, intervention, seat, state, work_epoch, expires_at, changed, dry_run}; state is active once the claim is taken up, or the state the occurrence's claim has now when the claim changed nothing",
-			Guardrails: []string{"a seat of the Hub's, or the user's (intervention): an agent no seat speaks for holds no occurrence", "one claim at a time: a claim another seat holds and has not let run out is refused intervention_claimed",
+			Guardrails: []string{severalEpics,
+				"a seat of the Hub's, or the user's (intervention): an agent no seat speaks for holds no occurrence", "one claim at a time: a claim another seat holds and has not let run out is refused intervention_claimed",
 				"an occurrence in the human queue is refused intervention_escalated, and one resolved already_resolved", "the claim is taken under the occurrence's work epoch: an escalation clears it and advances the epoch",
 				"the claim is taken up on the offer the occurrence opened with, at the binding it names: none is no_offer, another seat's claim_not_yours, another binding of the endpoint stale_generation, another process of the handle stale_incarnation"},
-			Examples: []string{"corex hub claim lead_question:hub-12", "corex hub claim lead_question:hub-12 --dry-run"},
+			Examples: []string{"corex hub claim lead_question:hub-12", "corex hub claim lead_question:hub-12 --session session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --dry-run"},
 			Run:      hubClaim,
 		},
 		{
 			Path: path("hub", "escalate"), Summary: "(a seat of the Hub) hand an open occurrence to the human queue in one commit: work epoch advanced, claim cleared, handoff attached, one delivery slot chosen",
-			Args: []cli.Arg{a("intervention", cli.KindSingleLine, true, "the occurrence: its id as `epic state` names it")},
+			Args: []cli.Arg{a("intervention", cli.KindSingleLine, true, "the occurrence: its id as `epic state` names it, unique within its Epic alone")},
 			Flags: []cli.Flag{f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)"),
+				occurrenceEpic(),
 				req(f("summary", cli.KindBody, "what the human queue is asked: text, @FILE, or -")),
 				f("choices", cli.KindSingleLine, "the choices offered, comma-separated"), f("blocked", cli.KindSingleLine, "what blocks it, comma-separated"),
 				f("checks", cli.KindSingleLine, "the checks it rests on, comma-separated"), b("checks-ok", "the checks passed"),
 				num("hand-back-seq", "", 0, 1000000000, "the hand-back the handoff rests on"), f("hand-back-digest", cli.KindSingleLine, "that hand-back's digest")},
 			Tier: cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Input: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result: "{hub, session, intervention, work_epoch, escalated, handoff, delivery, changed, dry_run}; delivery is the slot chosen ({endpoint, generation, attempt, state, chosen_at, expires_at}): chosen is not sent, the endpoint's begin CAS comes first",
-			Guardrails: []string{"a seat of the Hub's, or the user's (intervention)", "an escalation leaves a handoff: --summary is required", "the escalation is one commit: work_epoch advances, the claim is cleared, escalated_to_human is set, the handoff attached, and the delivery slot chosen",
+			Guardrails: []string{severalEpics,
+				"a seat of the Hub's, or the user's (intervention)", "an escalation leaves a handoff: --summary is required", "the escalation is one commit: work_epoch advances, the claim is cleared, escalated_to_human is set, the handoff attached, and the delivery slot chosen",
 				"the work epoch it advances refuses a worker holding the epoch from before (stale_work_epoch)"},
-			Examples: []string{`corex hub escalate lead_question:hub-12 --summary "needs the user's call on the release" --checks-ok`, `corex hub escalate lead_question:hub-12 --summary @handoff.md --blocked "the tag is the user's" --dry-run`},
+			Examples: []string{`corex hub escalate lead_question:hub-12 --summary "needs the user's call on the release" --checks-ok`, `corex hub escalate lead_question:hub-12 --session session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --summary @handoff.md --blocked "the tag is the user's" --dry-run`},
 			Run:      hubEscalate,
 		},
 		{
 			Path: path("hub", "delivery"), Summary: "(the endpoint of the slot) report its attempt on the one delivery slot of an open occurrence: the begin CAS before anything leaves, then accepted or uncertain",
-			Args: []cli.Arg{a("intervention", cli.KindSingleLine, true, "the occurrence: its id as `epic state` names it")},
+			Args: []cli.Arg{a("intervention", cli.KindSingleLine, true, "the occurrence: its id as `epic state` names it, unique within its Epic alone")},
 			Flags: []cli.Flag{f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)"),
+				occurrenceEpic(),
 				req(enum("state", []string{store.SlotBegun, store.SlotAccepted, store.SlotUncertain}, "what the endpoint says of the attempt: begun (the begin CAS: the slot is still this endpoint's, the occurrence is still open, and the binding is the generation it was chosen under), accepted (it went out), or uncertain (it may have, and the endpoint cannot say)")),
 				f("selection", cli.KindSingleLine, "the slot's selection token as you observed it (epic state, hub watch): the begin is of that choice and of no other"),
 				f("ref", cli.KindSingleLine, "the endpoint's own reference for what it sent")},
 			Tier: cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result: "{hub, session, intervention, endpoint, generation, selection, attempt, state, ref, begun_at, changed, dry_run}",
-			Guardrails: []string{"only the endpoint the slot was chosen for, at the generation it was chosen under, reports it (delivery_not_yours, stale_generation)",
+			Guardrails: []string{severalEpics,
+				"only the endpoint the slot was chosen for, at the generation it was chosen under, reports it (delivery_not_yours, stale_generation)",
 				"the begin names the selection token of the slot it observed (delivery_slot_moved): a slot chosen again since is another choice, and the begin of the one before it sends nothing",
 				"the begin is refused (delivery_not_eligible) when the endpoint reports itself held or unreachable, or its notify scope no longer covers the occurrence",
 				"an occurrence resolved before the begin is already_resolved: the begin CAS then sends nothing", "one attempt at a time: begun again is the same attempt, and accepted or uncertain is reported of an attempt that was begun",
 				"an uncertain attempt is reconciled as that attempt, never sent to a second endpoint"},
-			Examples: []string{"corex hub delivery lead_question:hub-12 --state begun --selection 3f9a1c0d2e4b5a67", `corex hub delivery lead_question:hub-12 --state accepted --ref msg-31`},
+			Examples: []string{"corex hub delivery hand_back:1 --session session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --state begun --selection 3f9a1c0d2e4b5a67", `corex hub delivery hand_back:1 --session session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --state accepted --ref msg-31`},
 			Run:      hubDelivery,
 		},
 		{

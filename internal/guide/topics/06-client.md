@@ -116,10 +116,20 @@ claim of another: `intervention_claimed`). With no live owner it enters the
 human queue at open; a `human_only` occurrence enters it at once.
 
 ```bash
-corex hub claim <occurrence> --json
-corex hub escalate <occurrence> --summary "needs the user's call" --checks-ok
-corex hub delivery <occurrence> --state begun --selection <token> --json
+corex hub claim <occurrence> --session <epic> --json
+corex hub escalate <occurrence> --session <epic> --summary "needs the user's call" --checks-ok
+corex hub delivery <occurrence> --session <epic> --state begun --selection <token> --json
+corex hub delivery <occurrence> --session <epic> --state accepted --ref <id> --json
 ```
+
+An occurrence id is unique within its Epic alone: every Epic's first hand-back
+is `hand_back:1`. `--session` is the Epic it was read from (`session_id` in
+`epic state`, `session` in `hub watch`), and a program passes it on every call.
+Without it the id must be held by one Epic of the Hub; an id several hold,
+resolved or closed ones included, is refused `several_epics` with the Epics in
+`details.candidates`, and nothing changes. With it no other Epic is looked at:
+`no_intervention` when that Epic has no such occurrence, `epic_not_linked` when
+it is not the Hub's.
 
 `hub escalate`, a route proving no owner, the owner's seat departing, the end
 of the turn that took it up (the claim binds the occurrence to that turn), and
@@ -157,6 +167,6 @@ escalated or updated whatever the revision. Its `rev` only says whether your
 copy of that Epic is as new: not newer than your `state_seq`, no re-read;
 newer, or none held, re-read `epic state <session>`. A change may
 name an Epic the Hub no longer holds: the scoped read refuses it, drop it.
-Each intervention has a stable `id` (`kind:occurrence`), `opened_at`,
+Each intervention has an `id` stable within its Epic (`kind:occurrence`), `opened_at`,
 `status`, and when resolved `resolved_at` with `resolved_reason`; only corex
 resolves one. Both write nothing.

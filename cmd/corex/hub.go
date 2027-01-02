@@ -295,7 +295,7 @@ func hubClaim(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	ctx, cancel := within(c, 30*time.Second)
 	defer cancel()
 	res, err := env.ClaimIntervention(ctx, c.Getenv, app.InterventionClaimRequest{
-		Hub: in.Str("hub"), Occurrence: in.Arg("intervention"), DryRun: in.DryRun()})
+		Hub: in.Str("hub"), Session: in.Str("session"), Occurrence: in.Arg("intervention"), DryRun: in.DryRun()})
 	if err != nil {
 		return cli.Result{}, err
 	}
@@ -317,7 +317,7 @@ func hubEscalate(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	ctx, cancel := within(c, 30*time.Second)
 	defer cancel()
 	res, err := env.EscalateIntervention(ctx, c.Getenv, app.InterventionEscalateRequest{
-		Hub: in.Str("hub"), Occurrence: in.Arg("intervention"), Summary: summary,
+		Hub: in.Str("hub"), Session: in.Str("session"), Occurrence: in.Arg("intervention"), Summary: summary,
 		Choices: listOf(in.Str("choices")), Blocked: listOf(in.Str("blocked")), Checks: listOf(in.Str("checks")),
 		ChecksOK: in.Bool("checks-ok"), HandBackSeq: in.Int("hand-back-seq"), HandBackDigest: in.Str("hand-back-digest"),
 		DryRun: in.DryRun()})
@@ -338,7 +338,7 @@ func hubDelivery(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	ctx, cancel := within(c, 30*time.Second)
 	defer cancel()
 	res, err := env.ReportDelivery(ctx, c.Getenv, app.DeliveryRequest{
-		Hub: in.Str("hub"), Occurrence: in.Arg("intervention"), State: in.Str("state"), Selection: in.Str("selection"), Ref: in.Str("ref"), DryRun: in.DryRun()})
+		Hub: in.Str("hub"), Session: in.Str("session"), Occurrence: in.Arg("intervention"), State: in.Str("state"), Selection: in.Str("selection"), Ref: in.Str("ref"), DryRun: in.DryRun()})
 	if err != nil {
 		return cli.Result{}, err
 	}

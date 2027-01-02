@@ -3872,6 +3872,16 @@ its turns. An occurrence is open until the answer to it resolves it: a
 `hub reply` naming its entry, an amendment approved, dropped, or void, a
 newer hand-back superseding the one before, the Epic's close.
 
+An occurrence id (`kind:occurrence`) is unique within its Epic alone: every
+Epic's first hand-back is `hand_back:1`. The Epic's session and the id address
+an occurrence, so `hub claim`, `hub escalate`, and `hub delivery` take
+`--session <epic>` and look at no other Epic (`no_intervention`,
+`epic_not_linked`). Without it the id must be held by one Epic of the Hub: an
+id several hold is refused `several_epics` with the holders in
+`details.candidates`. Every holder counts, also one that resolved it and a
+closed Epic, which keeps its Hub: the one still open is not known to be the one
+the caller read (`occurrenceOf`).
+
 An `owner_then_human` occurrence opens with a claim offered to its owner,
 pinned to the owner's seat and its binding (a pane agent's incarnation, an
 endpoint's generation and Hub); with no live owner it enters the human queue
