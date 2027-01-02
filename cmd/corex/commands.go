@@ -66,7 +66,7 @@ func occurrenceEpic() cli.Flag {
 	return alias(f("session", cli.KindSessionID, "the Epic the occurrence is of: the session `epic state` shows it under; a program always names it (default: the one Epic of the Hub that has the id)"), "epic")
 }
 
-const severalEpics = "an id several Epics of the Hub hold is refused several_epics without --session, naming them in details.candidates (a closed Epic counts); with it, that Epic's occurrence is the one or none is (no_intervention)"
+const severalEpics = "an id several Epics of the Hub hold is refused several_epics without --session, naming them in details.candidates (a closed Epic counts); with it no other Epic is looked at: no_intervention when that Epic has no such occurrence, epic_not_linked when it is not the Hub's"
 
 func a(name string, k cli.Kind, required bool, help string) cli.Arg {
 	return cli.Arg{Name: name, Required: required, Value: cli.Value{Kind: k}, Help: help}
