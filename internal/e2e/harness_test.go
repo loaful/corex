@@ -399,9 +399,11 @@ func (w *world) stopWakers() {
 }
 
 // watcherPattern is the command line of the world's supervisors, which watch
-// the sessions of a Hub, or those of no Hub ("-").
+// the sessions of a Hub, or those of no Hub ("-"), and of the watcher per
+// session that an adapter older than they are starts (the worlds that go back
+// to one).
 func (w *world) watcherPattern() string {
-	return regexp.QuoteMeta(w.adapter) + " __internal supervise "
+	return regexp.QuoteMeta(w.adapter) + " __internal (supervise|watch) "
 }
 
 func (w *world) watcherRuns() bool {

@@ -260,6 +260,10 @@ func TestTheListOfEpicsFollowsTheWork(t *testing.T) {
 	look("it commits on S2, stacked on S1", "lead 0, corex 58 rework implementing (3, 1, 1)")
 	later()
 	a.run("cache", 0, "epic", "progress", "S1=done", "S2=implementing", "--summary", "S1 is done.")
+	// What was seen before the record is not shown beside it, from the first read.
+	if got := listed(); got != "lead 65" {
+		t.Errorf("right after the lead reports again: %s, want lead 65", got)
+	}
 	look("the lead reports again", "lead 65")
 	time.Sleep(8 * time.Second) // the supervisor reads the work again
 	look("nothing has moved since", "lead 65")
