@@ -2876,9 +2876,9 @@ with one constant prompt (`core.CoordinatorPrompt`) that points at the inbox and
 quotes nobody, and that is no turn of the user's (`userPrompt`).
 
 An entry nobody heard is the user's to hear of (When the desktop does) and waits in the
-Hub's inbox. A ring that opens a Coordinator waits with the reason, shown nothing, and a refusal or a
-pause rings again, with the reason; a keeper that died in between has that done by
-the next.
+Hub's inbox. A ring that opens a Coordinator waits with the reason, shown
+nothing, and a refusal or a pause rings again, with the reason; a keeper that
+died in between has that done by the next.
 `project send` exits 0 once the message is kept and waits up to 45 s to say what came
 of it (`coordinator`); an appointment waits as long.
 
@@ -4659,10 +4659,13 @@ with none, the Epic's opening) and shows it as a field of its own,
   a commit after the answer `rework`: whatever the answer said, the branch has
   moved on from what was reviewed. It only raises: never past `rework`, and never
   a Slice the lead said is `approved`, `done`, or `blocked`.
-- **When.** At the read, at most 3 seconds for an Epic and four side by side. A
-  panel looks at most every 30 seconds, off the loop that writes its stream, and
-  tells what it saw as a change. Nothing is stored, so a watcher of an earlier
-  version changes nothing, and what cannot be read only leaves evidence out.
+- **When.** The Hub's supervisor reads it, for at most 3 seconds an Epic and at
+  most every 30 seconds (`ObserveEvery`), and stores it as the Epic state's
+  `observed` (`refreshObserved`); `epic list`, `epic show`, `epic state`, and the
+  panel show the stored one and read no Git. So a commit or a review shows up to
+  about 35 seconds late. What was seen since an earlier record of the lead is not
+  shown beside a newer one (`cachedObserved`), and a source that cannot be read
+  leaves the last observation standing.
 
 ### Cockpit
 

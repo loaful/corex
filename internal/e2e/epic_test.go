@@ -307,11 +307,20 @@ func TestExternalOperatorRunsAnEpicThroughTheHubInbox(t *testing.T) {
 	if code != 0 || strings.Count(drained, "operator hub:2: yes, merge it") != 1 || !strings.Contains(drained, "operator hub:3: also update the changelog") {
 		t.Fatalf("the lead's drain: exit %d\n%s", code, drained)
 	}
-	if out, code := w.adapterRunEnv(desktop, "epic", "close", res.Session, "--asked", "close it", "--hub", hub, "--force"); code != 0 || !strings.Contains(out, `"lifecycle_state":"closed"`) {
+	// The Operator's words ask for rework, so hand-back 1 is no longer what the
+	// Epic closes on, forced or not: the lead hands back again.
+	closing := []string{"epic", "close", res.Session, "--asked", "close it", "--hub", hub, "--force"}
+	if out, code := w.adapterRunEnv(desktop, closing...); code != 5 || !strings.Contains(out, `"reason":"hand_back_reworked"`) {
+		t.Fatalf("epic close on a hand-back before the rework: exit %d\n%s", code, out)
+	}
+	if out, code := w.adapterIn(res.Lead.Block, "epic", "handback", "## Review queue\nPR #5 has the changelog"); code != 0 {
+		t.Fatalf("the hand-back of the rework: exit %d\n%s", code, out)
+	}
+	if out, code := w.adapterRunEnv(desktop, closing...); code != 0 || !strings.Contains(out, `"lifecycle_state":"closed"`) {
 		t.Fatalf("epic close: exit %d\n%s", code, out)
 	}
 	// Closed: the inbox stays readable for the Epic, and nothing more is relayed to it.
-	if p := inbox("--epic", res.Session); len(p.Items) != 3 {
+	if p := inbox("--epic", res.Session); len(p.Items) != 4 {
 		t.Errorf("the closed Epic's entries: %+v", p)
 	}
 	if out, code := w.adapterRunEnv(desktop, "hub", "send", res.Session, "--body", "too late", "--hub", hub); code == 0 {

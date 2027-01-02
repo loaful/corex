@@ -951,13 +951,17 @@ for you. It checks every stored file against its digest first, and refuses
 to overwrite a file you changed since the last materialize unless
 `--replace`. The Epic stays open after a hand-back: a revision you ask for
 goes to the lead with `hub send` or `hub reply` and comes back as the next `seq`.
+Once the lead has such words, the hand-back before them no longer closes the Epic:
+`epic close` refuses it (exit 5, `hand_back_reworked`), with `--force` too, until the
+lead hands back again.
 
 `corex epic list` is the read-only cockpit of a Hub: its linked
 Epics (lifecycle, whether one is stopped, hand-back, goal path, narrative, Slice progress — `null` when
 unrecorded — and whether the session's watcher has written a view). `progress` is what the lead
 recorded. When the lead worked on and forgot to say so, `observed` stands beside it: what corex
 saw since in the commits on the Slices' branches and the mail with the reviewer, with the
-evidence for each Slice, and never one taken for approved or done. `--include-closed`
+evidence for each Slice, and never one taken for approved or done. corex looks every
+30 seconds, so the list may be that much behind. `--include-closed`
 with optional `--closed-within` (default `24h`, max `720h`) also appends
 archived projections of recently closed Epics of the Hub. `epic show <session>`
 opens one linked Epic (its view, or its lifecycle alone before the session's
