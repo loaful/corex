@@ -159,7 +159,7 @@ func TestClaudeSelfDenyingCountdown(t *testing.T) {
 		// A trust phrase quoted in the transcript above it.
 		"under a quoted trust phrase": {"Earlier transcript quoted: Do you trust the files in this folder?\n" + dialog(one), true},
 		// Narrow, with three options wrapped as Claude Code draws them.
-		"three options wrapped": {"╌╌╌╌\n│ rm -rf /tmp/x\n╌╌╌╌\n⚠ Claude Code will\nautomatically block this\nrequest in 0:45, to avoid\nholding up an unattended\nsession\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again for\n  corex commands in\n  /Users/est9/projects/side\n  3. No, and tell Claude what to\n  do differently\nEsc to cancel · Tab to amend\n────\n implementer(claude-07)\n", true},
+		"three options wrapped": {"╌╌╌╌\n│ rm -rf /tmp/x\n╌╌╌╌\n⚠ Claude Code will\nautomatically block this\nrequest in 0:45, to avoid\nholding up an unattended\nsession\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again for\n  corex commands in\n  /Users/dev1/projects/side\n  3. No, and tell Claude what to\n  do differently\nEsc to cancel · Tab to amend\n────\n implementer(claude-07)\n", true},
 		// The question wraps too.
 		"question wrapped": {"╌╌╌╌\n│ +x\n╌╌╌╌\n" + one + "\nDo you want to make this edit to\ncountdown.go?\n❯ 1. Yes\n  2. No\nEsc to cancel · Tab to amend\n", true},
 		// An empty input box earlier in the scrollback does not matter.

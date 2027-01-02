@@ -9,4 +9,4 @@ require (
 	golang.org/x/text v0.43.0 // indirect
 )
 
-replace github.com/est7/rex-amq-adapter => /Users/est9/EstProjects/rex-amq-adapter
+replace github.com/est7/rex-amq-adapter => /Users/dev1/EstProjects/rex-amq-adapter

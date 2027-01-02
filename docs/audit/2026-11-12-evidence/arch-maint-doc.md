@@ -1,6 +1,6 @@
 # Findings: Architecture, Maintainability, Documentation (claude-04)
 
-Target: /Users/est9/EstProjects/rex-amq-adapter @ f86e7a195b3442c381434220f737b8d0561e61f5.
+Target: /Users/dev1/EstProjects/rex-amq-adapter @ f86e7a195b3442c381434220f737b8d0561e61f5.
 Installed binary `/opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter version` = v0.12.0 = HEAD
 (0 commits after the tag). `__internal skill` output is byte-identical to internal/guide/skill.md.
 Probes: /tmp/rex-audit-20261112/probe-claude-04/ (funclen = go/ast function-length probe; crews = project-crew probe).
