@@ -596,7 +596,7 @@ func TestTrustGrantAndRootCommands(t *testing.T) {
 		{[]string{"trust", "root"}, 0, ""},
 		{[]string{"trust", "root", "list", "x"}, 2, "usage"},
 		{[]string{"trust", "root", "add"}, 2, "usage"},
-		{[]string{"trust", "root", "ls"}, 2, "usage"},
+		{[]string{"trust", "root", "lst"}, 2, "usage"},
 		{[]string{"trust", "root", "rm", root}, 2, "usage"},
 		{[]string{"trust", "a", "b"}, 2, "usage"},
 	})

@@ -81,6 +81,44 @@ func execIn(r *Registry, mode out.Mode, args ...string) outcome {
 	return res
 }
 
+// `ls` is `list` where a command lists, and keeps its own meaning where one is
+// named ls, where none lists, and where it is an argument.
+func TestLsIsList(t *testing.T) {
+	said := func(what string) func(*Ctx, Input) (Result, error) {
+		return func(_ *Ctx, in Input) (Result, error) {
+			return Result{Data: map[string]any{"ran": what, "arg": in.Arg("name")}}, nil
+		}
+	}
+	cmd := func(path ...string) *Command {
+		return &Command{Path: path, Summary: "s", Tier: TierRead, Examples: []string{"a", "b"}, Run: said(strings.Join(path, " ")),
+			Args: []Arg{{Name: "name", Value: Value{Kind: KindSingleLine}}}}
+	}
+	r := &Registry{
+		Groups:   []Group{{Path: []string{"agent"}, Summary: "agents"}, {Path: []string{"files"}, Summary: "files"}, {Path: []string{"mail"}, Summary: "mail"}},
+		Commands: []*Command{cmd("agent", "list"), cmd("files", "list"), cmd("files", "ls"), cmd("mail", "send")},
+	}
+	if err := r.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ args, ran, arg string }{
+		{"agent ls", "agent list", ""},
+		{"--json agent --json ls ls", "agent list", "ls"},
+		{"agent list ls", "agent list", "ls"},
+		{"files ls", "files ls", ""},
+		{"files list", "files list", ""},
+		{"mail send ls", "mail send", "ls"},
+	} {
+		if res := execIn(r, out.Machine, strings.Fields(c.args)...); res.code != 0 || res.env.Data["ran"] != c.ran || res.env.Data["arg"] != c.arg {
+			t.Errorf("%s: exit %d %s, want %s %q", c.args, res.code, res.stdout, c.ran, c.arg)
+		}
+	}
+	for _, args := range []string{"ls", "mail ls"} {
+		if res := execIn(r, out.Machine, strings.Fields(args)...); res.code != 2 {
+			t.Errorf("%s: exit %d %s, want 2", args, res.code, res.stdout)
+		}
+	}
+}
+
 // --version and -V before any command word run `version`; anywhere else
 // they are what they always were.
 func TestVersionFlag(t *testing.T) {
