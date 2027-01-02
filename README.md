@@ -1247,7 +1247,8 @@ make hil     # in a Rex terminal: the tests that need the Rex app
 go test -timeout 30m ./internal/app -run TestX   # one test; COREX_REAL=1 runs it with amq
 ```
 
-`make check` builds, checks the format, vets, runs the CLI contract
+`make check` builds, checks the format, vets, checks that the files name no
+real home directory (`scripts/check-home-paths.sh`), runs the CLI contract
 (`scripts/verify-cli-contract.sh --profile tests/corex.env bin/corex`), the
 check of who may call corex (`scripts/check-caller-fence.sh`), and the
 `-short` tests under the race detector. The app tests run against `amq.Fake`,
