@@ -125,7 +125,7 @@ func (e Env) AskUser(ctx context.Context, getenv func(string) string, req AskReq
 	if err != nil || kept == nil {
 		return res, err
 	}
-	e.ringHub(ctx, *kept)
+	e.ringLeadsWord(ctx, *kept)
 	return res, nil
 }
 
