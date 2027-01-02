@@ -399,9 +399,10 @@ func (e Env) coordinatorStopped(ctx context.Context, rec agent) {
 	}
 }
 
-// failedTurn is how a turn ended that did not end by itself: at which moment, in
-// words, and with what detail of its harness.
+// failedTurn is how a turn ended that did not end by itself: the code its stop hook
+// reported, at which moment, in words, and with what detail of its harness.
 type failedTurn struct {
+	code        string
 	at          time.Time
 	how, detail string
 }
@@ -410,10 +411,10 @@ type failedTurn struct {
 // ended in an error or at a limit; its next turn clears that.
 func (e Env) turnFailed(rec agent) (failedTurn, bool) {
 	if te, ok, err := e.Store.TurnError(rec.Handle); err == nil && ok && te.By == turnKey(rec) {
-		return failedTurn{at: te.At, how: "in an error", detail: te.Detail}, true
+		return failedTurn{code: core.NoticeTurnError, at: te.At, how: "in an error", detail: te.Detail}, true
 	}
 	if tl, ok, err := e.Store.TurnLimit(rec.Handle); err == nil && ok && tl.By == turnKey(rec) {
-		return failedTurn{at: tl.At, how: "at a limit of its harness", detail: tl.Detail}, true
+		return failedTurn{code: core.NoticeTurnLimit, at: tl.At, how: "at a limit of its harness", detail: tl.Detail}, true
 	}
 	return failedTurn{}, false
 }

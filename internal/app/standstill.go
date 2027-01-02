@@ -18,19 +18,24 @@ import (
 )
 
 // An Epic stands still when none of its agents works, a request of one to
-// another is open, and nothing has moved for StandsStillAfter. Nothing inside it
-// would end that: the one that owes the answer has stopped, or it gave the
-// answer and the one that asked has stopped. The session watcher keeps it once
-// in the Epic's Hub inbox, which rings the Epic's owner; no agent of the Epic is
-// prodded, started, or ended.
+// another is open, and nothing inside it would end that: the one that owes the
+// answer has stopped, or it gave the answer and the one that asked has stopped.
+// Two things tell so. An event does at once: the turn of the one whose move it is
+// ended in an error or at a limit, or it left, and no doorbell is on its way to
+// anybody (stopOf). Time does for the rest, when nothing has moved for
+// StandsStillAfter: a turn that ended well without the answer, a harness that hangs
+// or whose hook did not report an error, a doorbell that starts no turn, and a word of
+// the owner after which the Epic stands still as before. The session
+// watcher keeps it once in the Epic's Hub inbox, which rings the Epic's owner; no
+// agent of the Epic is prodded, started, or ended.
 // An Epic that waits for its owner (a hand-back, a question, a proposal, a
 // flare) or for the user at a prompt does not stand still. One with a command
 // left running may wait for it, or has a server that never ends: nothing tells
 // the two apart, so it stands still only after backgroundPatience times as long.
 
-// StandsStillAfter is how long nothing may move before the owner hears it, a
-// duration. It is set at build time only (a test binary links its own with
-// -ldflags -X), as FenceRoot is.
+// StandsStillAfter is how long nothing may move before the owner hears of a
+// standstill that no event tells, a duration. It is set at build time only (a test
+// binary links its own with -ldflags -X), as FenceRoot is.
 var StandsStillAfter = "30m"
 
 var standsStillAfter = builtDuration(StandsStillAfter)
@@ -121,13 +126,110 @@ func (d debt) mover() agent {
 	return d.by
 }
 
+// stop is an event after which the move of a debt is not made: its mover left, or the
+// turn of it that could have made the move ended in an error or at a limit. name is the
+// mover, why, and the request, so that the same is known again when the mover goes on
+// and stops once more.
+type stop struct {
+	by   agent
+	at   time.Time
+	name string
+}
+
+// stopOf is the event that stopped d, false for none. An error from before the move was
+// due says nothing of it: the doorbell of a request is rung before the turn that it
+// starts clears the last one's error.
+func (e Env) stopOf(d debt) (stop, bool) {
+	m, due := d.mover(), d.OpenedAt
+	if d.answered() {
+		due = d.answer.Created
+	}
+	why, at := "left", m.departedAt()
+	if at == nil {
+		failed, ok := e.turnFailed(m)
+		if !ok || !failed.at.After(due) {
+			return stop{}, false
+		}
+		why, at = failed.code, &failed.at
+	}
+	return stop{by: m, at: *at, name: string(m.Handle) + ":" + why + ":" + d.Ref}, true
+}
+
+// standstillName is the occurrence a standstill's row is kept under: the moment
+// something last moved, and every event that stopped a debt by then, so that the row
+// itself says which ones its owner has heard (heardStops).
+func standstillName(moved time.Time, stops []stop) string {
+	name := moved.UTC().Format(time.RFC3339Nano)
+	for _, s := range stops {
+		name += "," + s.name
+	}
+	return name
+}
+
+// heardStops is when the owner of session last heard of each stop, by name, as its
+// standstill rows in the Hub inbox at dir say.
+func (e Env) heardStops(dir, session string) (map[string]time.Time, error) {
+	entries, _, err := e.Store.QueryHubInbox(dir, store.HubInboxQuery{Epic: session, Kind: store.InboxAttention})
+	if err != nil {
+		return nil, err
+	}
+	heard := map[string]time.Time{}
+	for _, x := range entries {
+		name, ok := strings.CutPrefix(x.DedupeKey, attentionDedupeKey(session, x.By, attentionStandsStill, ""))
+		if !ok {
+			continue
+		}
+		for _, s := range strings.Split(name, ",")[1:] { // the first is the moment
+			heard[s] = later(heard[s], x.At)
+		}
+	}
+	return heard, nil
+}
+
+// stopsOf sorts out what stopped debts: stops is the events the owner hears of by a
+// standstill, fresh the first of them that it has not heard of, nil for none, and
+// quiet whether time alone tells of any debt: no event stopped it, or the owner heard
+// of that and has sent the Epic a word since (said), on which nothing came. What stops
+// the lead has a row of its own as it happens (lead_turn_error, lead_turn_limit,
+// lead_departed).
+func (e Env) stopsOf(key core.SessionKey, dir string, debts []debt, said time.Time) (stops []stop, fresh *stop, quiet bool, err error) {
+	lead, err := e.leadRuleOf(key)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	heard, err := e.heardStops(dir, key.SessionID)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	for _, d := range debts {
+		s, ok := e.stopOf(d)
+		if !ok {
+			quiet = true
+			continue
+		}
+		at, told := s.at, true
+		if !lead.holds(s.by) {
+			stops = append(stops, s)
+			at, told = heard[s.name], !heard[s.name].IsZero()
+		}
+		if !told {
+			if fresh == nil {
+				fresh = &s
+			}
+		} else if said.After(at) {
+			quiet = true
+		}
+	}
+	return stops, fresh, quiet, nil
+}
+
 // watchStandstill keeps epic_stands_still in the Hub inbox of session key once
 // per standstill, and rings it. v is the session's view as of this look, and
 // term the look's glance. A failure is logged, never counted against the
 // watcher; the next look tries again.
 func (e Env) watchStandstill(ctx context.Context, key core.SessionKey, v SessionView, term Terminal, tracker *attentionRingTracker) {
 	e.resolveStandstillIfMoved(ctx, key, v, term)
-	rec, since, body, err := e.standstill(ctx, key, v, term)
+	rec, which, body, err := e.standstill(ctx, key, v, term)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "whether %s stands still: %v\n", key.SessionID, err)
 		return
@@ -135,7 +237,7 @@ func (e Env) watchStandstill(ctx context.Context, key core.SessionKey, v Session
 	if body == "" {
 		return
 	}
-	kept, added, err := e.keepFencedAttentionInHub(ctx, rec, attentionStandsStill, since.UTC().Format(time.RFC3339Nano), body)
+	kept, added, err := e.keepFencedAttentionInHub(ctx, rec, attentionStandsStill, which, body)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "keep %s of %s in the Hub's inbox: %v\n", attentionStandsStill, key.SessionID, err)
 		return
@@ -225,11 +327,10 @@ func (e Env) tailGrewAfter(ctx context.Context, r agent, at time.Time) bool {
 }
 
 // standstill is what to tell the owner of session key, "" when the Epic does
-// not stand still or its owner has heard of it since something last moved;
-// since is that moment, and rec the agent whose move the oldest request is. What
-// costs least is asked first, as this runs at every look.
-func (e Env) standstill(ctx context.Context, key core.SessionKey, v SessionView, term Terminal) (rec agent, since time.Time, body string, err error) {
-	none := func(err error) (agent, time.Time, string, error) { return agent{}, time.Time{}, "", err }
+// not stand still or its owner has heard of it. which names this standstill
+// (standstillName), and rec is the agent whose move it is. What costs least is asked first, as this runs at every look.
+func (e Env) standstill(ctx context.Context, key core.SessionKey, v SessionView, term Terminal) (rec agent, which, body string, err error) {
+	none := func(err error) (agent, string, string, error) { return agent{}, "", "", err }
 	members, err := e.sessionMembers(key)
 	if err != nil {
 		return none(err)
@@ -239,7 +340,11 @@ func (e Env) standstill(ctx context.Context, key core.SessionKey, v SessionView,
 		return none(nil)
 	}
 	moved := e.lastRecordedMove(members, debts)
-	if e.Now().Sub(moved) < standsStillAfter {
+	stopped := func(r agent) bool {
+		_, failed := e.turnFailed(r)
+		return failed || r.departedAt() != nil
+	}
+	if e.Now().Sub(moved) < standsStillAfter && !slices.ContainsFunc(debts, func(d debt) bool { return stopped(d.by) || stopped(d.to) }) {
 		return none(nil)
 	}
 	st, hasState, err := e.Store.EpicStateOf(key.SessionID)
@@ -296,6 +401,24 @@ func (e Env) standstill(ctx context.Context, key core.SessionKey, v SessionView,
 	if moved = later(moved, said); told.After(moved) {
 		return none(nil)
 	}
+	for i, d := range debts {
+		debts[i] = e.withReplies(d)
+	}
+	debts = standing(debts)
+	stops, fresh, quiet, err := e.stopsOf(key, hub.Dir(), debts, said)
+	if err != nil || fresh == nil && !quiet {
+		return none(err)
+	}
+	// Asked before who is at rest: a doorbell that lands meanwhile shows as work.
+	coming := false
+	for _, r := range members {
+		if fresh == nil || coming || !r.Live() {
+			continue
+		}
+		if coming, err = e.doorbellComing(r); err != nil {
+			return none(fmt.Errorf("the mail of %s: %w", r.Handle, err))
+		}
+	}
 	tails := map[core.Handle]core.Tail{}
 	var running []string
 	for _, r := range members {
@@ -318,14 +441,15 @@ func (e Env) standstill(ctx context.Context, key core.SessionKey, v SessionView,
 	if len(running) > 0 {
 		limit *= backgroundPatience
 	}
-	if e.Now().Sub(moved) < limit {
+	// A command left running may be the work, which ends with a turn of its own.
+	now := fresh != nil && !coming && len(running) == 0
+	if !now && e.Now().Sub(moved) < limit {
 		return none(nil)
 	}
-	for i, d := range debts {
-		debts[i] = e.withReplies(d)
+	if rec = debts[0].mover(); fresh != nil {
+		rec = fresh.by
 	}
-	debts = standing(debts)
-	return debts[0].mover(), moved, e.standstillBody(ctx, key, moved, debts, tails, running), nil
+	return rec, standstillName(moved, stops), e.standstillBody(ctx, key, moved, debts, tails, running), nil
 }
 
 // standing is the debts that hold the Epic up: those with no answer yet, or,
@@ -575,10 +699,8 @@ func (e Env) howItEnded(ctx context.Context, r agent, tails map[core.Handle]core
 	var out string
 	if n := len(tail.Rows); n > 0 && tail.Rows[n-1].Kind == "error" {
 		out = ended("in an error", tail.Rows[n-1].At, tail.Rows[n-1].Text)
-	} else if te, ok, err := e.Store.TurnError(r.Handle); err == nil && ok && te.By == turnKey(r) {
-		out = ended("in an error", te.At, te.Detail)
-	} else if tl, ok, err := e.Store.TurnLimit(r.Handle); err == nil && ok && tl.By == turnKey(r) {
-		out = ended("at a limit of its harness", tl.At, tl.Detail)
+	} else if failed, ok := e.turnFailed(r); ok {
+		out = ended(failed.how, failed.at, failed.detail)
 	}
 	if left := r.departedAt(); left != nil {
 		return strings.TrimSpace(fmt.Sprintf("It left at %s (%s). %s", stamp(*left), cmp.Or(r.departReason(), "no reason recorded"), out))
