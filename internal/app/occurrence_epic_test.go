@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/loaful/corex/internal/core"
@@ -53,6 +54,12 @@ func epicStateOf(t *testing.T, e Env, session string) *store.EpicState {
 // either order of the two; the id alone is refused with both.
 func TestAnOccurrenceIsActedOnInTheEpicItIsOf(t *testing.T) {
 	ctx := context.Background()
+	closeIt := func(t *testing.T, e Env, session string) {
+		res, err := e.CloseEpicFor(ctx, Operator{}, CloseRequest{Session: session, Force: true, Asked: "close the test Epic"})
+		if err != nil || res.LifecycleState != store.EpicClosed {
+			t.Fatalf("close %s: %+v %v", session, res, err)
+		}
+	}
 	// What became of the other Epic before the act.
 	others := map[string]func(t *testing.T, e Env, session string){
 		"open": func(*testing.T, Env, string) {},
@@ -61,10 +68,21 @@ func TestAnOccurrenceIsActedOnInTheEpicItIsOf(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		"closed": func(t *testing.T, e Env, session string) {
-			res, err := e.CloseEpicFor(ctx, Operator{}, CloseRequest{Session: session, Force: true, Asked: "close the test Epic"})
-			if err != nil || res.LifecycleState != store.EpicClosed {
-				t.Fatalf("close %s: %+v %v", session, res, err)
+		"closed": closeIt,
+		// Opened in another Hub and only linked to this one: its close takes
+		// the link away.
+		"closed and linked": func(t *testing.T, e Env, session string) {
+			lc, _, err := e.Store.EpicLifecycle(session)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lc.Hub = core.NewHubKey(fakeServer, physical(t, t.TempDir()))
+			if err := e.Store.PutEpicLifecycle(lc); err != nil {
+				t.Fatal(err)
+			}
+			closeIt(t, e, session)
+			if links, err := e.linksToEpic(session); err != nil || len(links) != 0 {
+				t.Fatalf("the links of the closed %s: %+v %v", session, links, err)
 			}
 		},
 	}
@@ -110,7 +128,7 @@ func TestAnOccurrenceIsActedOnInTheEpicItIsOf(t *testing.T) {
 		for name, a := range acts {
 			for _, later := range []bool{true, false} {
 				// Only the world's own Epic has a session to close.
-				if became == "closed" && !later {
+				if strings.HasPrefix(became, "closed") && !later {
 					continue
 				}
 				order := map[bool]string{true: "the later Epic", false: "the earlier Epic"}[later]

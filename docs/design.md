@@ -3886,7 +3886,7 @@ An `owner_then_human` occurrence opens with a claim offered to its owner,
 pinned to the owner's seat and its binding (a pane agent's incarnation, an
 endpoint's generation and Hub); with no live owner it enters the human queue
 at open, as a `human_only` occurrence does at once. The owner takes it up
-with `corex hub claim <occurrence>`: a missing offer is no authority
+with `corex hub claim <occurrence> --session <epic>`: a missing offer is no authority
 (`no_offer`), another seat's claim is `claim_not_yours`, another binding of
 the endpoint `stale_generation`, another process of the handle
 `stale_incarnation`, a live claim of another `intervention_claimed`. A claim

@@ -417,11 +417,19 @@ func (e Env) occurrenceOf(dir, session, id string) (string, store.Intervention, 
 }
 
 // hubHoldsEpic reports whether the Hub directory dir is one of the Epic
-// session's, a closed Epic's included.
+// session's, a closed Epic's included: its close takes its links away and
+// archives them (ClosedLinks), so a Hub it was linked to held it as its own.
 func (e Env) hubHoldsEpic(dir, session string) (bool, error) {
 	dirs, err := e.hubTargets(session)
 	if err != nil {
 		return false, err
+	}
+	lc, _, err := e.Store.EpicLifecycle(session)
+	if err != nil {
+		return false, err
+	}
+	for _, l := range lc.ClosedLinks {
+		dirs = append(dirs, e.linkHubDir(l))
 	}
 	return slices.ContainsFunc(dirs, func(d string) bool { return sameHubDir(d, dir) }), nil
 }

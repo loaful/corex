@@ -196,15 +196,21 @@ func (e Env) epicHubs(session string) ([]string, error) {
 		add(lc.Hub.Dir())
 	}
 	for _, l := range links {
-		if l.Hub != "" {
-			add(l.Hub.Dir())
-			continue
-		}
-		if key, err := e.hubOfSession(l.Personal.SessionID); err == nil && key != "" {
-			add(key.Dir())
-		}
+		add(e.linkHubDir(l))
 	}
 	return dirs, nil
+}
+
+// linkHubDir is the Hub directory the link l is of: its own, or for a link
+// that records none the Hub of its personal agent's session, "" for neither.
+func (e Env) linkHubDir(l core.Link) string {
+	if l.Hub != "" {
+		return l.Hub.Dir()
+	}
+	if key, err := e.hubOfSession(l.Personal.SessionID); err == nil && key != "" {
+		return key.Dir()
+	}
+	return ""
 }
 
 // epicOfHub reports whether the Epic session is one the Hub directory dir
