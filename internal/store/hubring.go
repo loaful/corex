@@ -113,9 +113,10 @@ type HubRing struct {
 	DedupeKey  string      `json:"dedupe_key"`
 	Suppressed string      `json:"suppressed,omitempty"`
 	Sends      []RingSend  `json:"sends,omitempty"`
-	// Seat is the channel seat the ring told through the Hub's journal
-	// (SeatedAt when it did): a channel seat has no mailbox and no pane, and
-	// is heard when the event is kept.
+	// Seat is the channel seat the Hub's journal keeps the entry's event for:
+	// a channel seat has no mailbox and no pane. SeatedAt is when the entry
+	// counted as heard by it: the event was kept and the seat could hear;
+	// zero while the seat cannot.
 	Seat     core.Seat `json:"seat,omitempty"`
 	SeatedAt time.Time `json:"seated_at,omitzero"`
 	ShownAt  time.Time `json:"shown_at,omitzero"`

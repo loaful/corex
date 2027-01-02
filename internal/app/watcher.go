@@ -154,6 +154,14 @@ func (t *attentionRingTracker) recordFailure(key string, now time.Time) {
 	t.rows[key] = st
 }
 
+// tryAt puts the next try of key's row at at: nothing failed, and there is
+// nothing to do before then.
+func (t *attentionRingTracker) tryAt(key string, at time.Time) {
+	if t != nil {
+		t.rows[key] = attentionRingState{attempts: t.rows[key].attempts, nextTry: at}
+	}
+}
+
 func (t *attentionRingTracker) prune(active map[string]struct{}) {
 	if t == nil {
 		return
@@ -182,6 +190,10 @@ func (e Env) ringTracked(ctx context.Context, x store.HubInboxEntry, tracker *at
 	}
 	if o.settled() {
 		tracker.settle(x.DedupeKey)
+		return
+	}
+	if !o.RetryAt.IsZero() && err == nil {
+		tracker.tryAt(x.DedupeKey, o.RetryAt)
 		return
 	}
 	tracker.recordFailure(x.DedupeKey, now)

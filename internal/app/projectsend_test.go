@@ -117,22 +117,18 @@ func TestAMessageRingsTheHolderAndItsAnswerTheSender(t *testing.T) {
 	}
 }
 
-// With nobody holding the project a message waits in the Hub's inbox, shown
-// nothing on the desktop: what waits for the human is the human queue's (the
-// delivery slot). The next agent there is told of it and rung, and one that
-// leaves it unread passes it on.
+// With nobody holding the project a message shows on the desktop once, with the project
+// and its folder, and waits. The next agent there is told of it and rung, and
+// one that leaves it unread passes it on.
 func TestAMessageWaitsForAHolder(t *testing.T) {
 	w := newProjectEpics(t)
 	res := w.send(t, w.user(), ProjectSendRequest{Project: "alpha", Body: "look at the login page"})
-	if res.Project.Holder != nil || res.Project.Folder != projectFolder(w.hub, "alpha") || res.Shown {
+	if res.Project.Holder != nil || res.Project.Folder != projectFolder(w.hub, "alpha") || !res.Shown {
 		t.Errorf("the sender is told %+v", res)
 	}
 	sweep(t, w.e, w.key(), 3)
-	if got := *w.shown; len(got) != 0 {
-		t.Errorf("shown %q; want nothing", got)
-	}
-	if waits, err := w.e.Store.HubWaits(noticeHub(w.hub)); err != nil || !slices.Contains(waits, res.Seq) {
-		t.Errorf("waiting %v %v, want entry %d", waits, err, res.Seq)
+	if got := *w.shown; len(got) != 1 || !strings.Contains(got[0], "Nobody holds the project alpha") || !strings.Contains(got[0], projectFolder(w.hub, "alpha")) || !strings.Contains(got[0], "A message from user") {
+		t.Errorf("shown %q", got)
 	}
 	first, notice := openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
 	if !strings.Contains(notice, `from user: "look at the login page"`) {
@@ -144,18 +140,14 @@ func TestAMessageWaitsForAHolder(t *testing.T) {
 	second, _ := openAt(t, w.e, w.term, "block:b", "s2", projectFolder(w.hub, "alpha"))
 	sweep(t, w.e, w.key(), 2)
 	ringOf(t, w.e, second.Handle, res.Seq)
-	if len(*w.shown) != 0 {
+	if len(*w.shown) != 1 {
 		t.Errorf("shown again: %q", *w.shown)
 	}
-	// A second message, read by nobody before its holder left, waits then.
+	// A second message, read by nobody before its holder left, shows then.
 	next := w.send(t, w.user(), ProjectSendRequest{Project: "alpha", Body: "and the logout page"})
 	leaveProject(t, w.e, "block:b")
-	sweep(t, w.e, w.key(), 2)
-	if got := *w.shown; next.Shown || len(got) != 0 {
-		t.Errorf("left unread: %+v, shown %q; want it waiting, shown nothing", next, got)
-	}
-	if waits, err := w.e.Store.HubWaits(noticeHub(w.hub)); err != nil || !slices.Contains(waits, next.Seq) {
-		t.Errorf("left unread: waiting %v %v, want entry %d", waits, err, next.Seq)
+	if got := *w.shown; next.Shown || len(got) != 2 || !strings.Contains(got[1], "hub:"+strconv.FormatInt(next.Seq, 10)) {
+		t.Errorf("left unread: %+v, shown %q", next, got)
 	}
 	if got := w.unanswered(t, "alpha"); !slices.Equal(got, []int64{res.Seq, next.Seq}) {
 		t.Errorf("unanswered %v", got)
@@ -347,8 +339,7 @@ func TestOnlyANoticeAndAMessageAreOfNoEpic(t *testing.T) {
 }
 
 // The agent that asked is gone for good and another has its handle: the
-// answer rings nobody and waits in the inbox, shown nothing, now and at every
-// sweep.
+// answer rings nobody and shows on the desktop, now and at every sweep.
 func TestAnAnswerNeverRingsAnotherAgentOfTheSameHandle(t *testing.T) {
 	w := newProjectEpics(t)
 	ctx := context.Background()
@@ -366,8 +357,6 @@ func TestAnAnswerNeverRingsAnotherAgentOfTheSameHandle(t *testing.T) {
 		t.Fatalf("the second agent is %s, not %s again", second.Handle, first.Handle)
 	}
 	shown := len(*w.shown)
-	// The asker's handle is free again, so the answer names nobody: an
-	// entry for nobody is shown once on the desktop and rings nobody.
 	ans, err := w.answer(w.at(t, "block:a"), asked.Seq, "yes", "op-a")
 	if err != nil || ans.To != "" || !ans.Shown {
 		t.Fatalf("the answer: %+v %v", ans, err)
@@ -380,18 +369,15 @@ func TestAnAnswerNeverRingsAnotherAgentOfTheSameHandle(t *testing.T) {
 	// and before it was kept; and an answer to no message rings nobody.
 	for _, to := range []int64{asked.Seq, 999} {
 		x := store.HubInboxEntry{To: first.Handle, Body: "yes", InReplyTo: to, By: "pi-01", FromProject: "alpha"}
-		// Addressed to the handle before it changed hands, or to a message
-		// that does not exist: it names an agent that is gone, and waits in
-		// the inbox, shown nothing.
-		if _, o, _, err := w.e.keepMessage(ctx, w.hub, x, "", ""); err != nil || o.Shown || o.Status != ringWaiting {
-			t.Errorf("an answer to %d, addressed before: %+v %v; want it waiting, shown nothing", to, o, err)
+		if _, o, _, err := w.e.keepMessage(ctx, w.hub, x, "", ""); err != nil || o.Shown != (to == asked.Seq) {
+			t.Errorf("an answer to %d, addressed before: %+v %v", to, o, err)
 		}
 		sweep(t, w.e, w.key(), 2)
 		if n := hubRings(t, w.e, second.Handle); n != 0 {
 			t.Errorf("%s, another agent, has %d rings for an answer to %d", second.Handle, n, to)
 		}
 	}
-	if len(*w.shown) != shown+1 {
-		t.Errorf("shown %q; want the one notice of the answer that names nobody", *w.shown)
+	if len(*w.shown) != shown+2 {
+		t.Errorf("shown %q", *w.shown)
 	}
 }

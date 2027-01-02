@@ -792,7 +792,11 @@ messages (`operator`), and messages to its projects (`message`). corex keeps eac
 dedupe key, and rings the personal agent that owns the Epic (the one that opened it),
 once, while that agent lives. Otherwise the entry shows on your desktop once
 and waits in the inbox: when no owner lives, when the owner left with the
-ring unread, and when corex cannot tell whether a ring arrived. The owner
+ring unread, and when corex cannot tell whether a ring arrived. An endpoint of
+the Hub that you registered with `--human-surface` tells you in the desktop's
+place: the desktop stays silent when the endpoint reports the delivery
+accepted, and shows the entry when the endpoint is down, or has not begun or
+finished the delivery within 30 seconds. The owner
 is rung when it comes back. An entry nobody heard when its Epic closes shows
 once and rings nobody. With `COREX_NO_DESKTOP` set the notice stays owed. A guard denial, your
 own messages and stops, a settled amendment, a personal agent's own proposal, and an

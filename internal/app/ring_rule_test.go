@@ -32,9 +32,7 @@ func lastHandBack(t *testing.T, e Env, hub, session string) int64 {
 
 // A report of an Epic opened for a project nobody holds and that has no
 // Coordinator rings the live personal agent that opened it, and its next holder
-// once one comes. When that agent is gone too, the report waits in the Hub's
-// inbox, shown nothing on the desktop: the human queue's delivery slot picks
-// who is told.
+// once one comes. When that agent is gone, the report waits for the desktop.
 func TestAReportOfAnUnheldProjectRingsItsOpener(t *testing.T) {
 	w := newProjectEpics(t)
 	opener, _ := openAt(t, w.e, w.term, "block:c", "s0", w.hub)
@@ -57,16 +55,12 @@ func TestAReportOfAnUnheldProjectRingsItsOpener(t *testing.T) {
 	ringOf(t, w.e, opener.Handle, lastHandBack(t, w.e, w.hub, epic.SessionID))
 
 	// The opener is gone too, and nobody holds the project: the report waits
-	// in the inbox, shown nothing.
+	// on the user's desktop.
 	leaveProject(t, w.e, "block:c")
 	shown := len(*w.shown)
 	w.report(t, epic, "PR #4\n")
-	sweep(t, w.e, w.key(), 2)
-	if got := *w.shown; len(got) != shown {
-		t.Errorf("with nobody there the desktop showed %q; want nothing", got)
-	}
-	if waits, err := w.e.Store.HubWaits(w.key()); err != nil || !slices.Contains(waits, lastHandBack(t, w.e, w.hub, epic.SessionID)) {
-		t.Errorf("waiting %v %v, want the last report", waits, err)
+	if got := *w.shown; len(got) != shown+1 || !strings.Contains(got[len(got)-1], "Nobody holds the project alpha") {
+		t.Errorf("with nobody there the desktop showed %q", got)
 	}
 }
 

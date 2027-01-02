@@ -87,6 +87,16 @@ func (e Env) channelLive(hub core.HubKey, id string) (bool, error) {
 	return endpointLive(ep), nil
 }
 
+// channelHears reports whether the endpoint a channel seat names, in hub, can
+// hear now: it is live, and it does not report itself unreachable or held.
+func (e Env) channelHears(hub core.HubKey, id string) (bool, error) {
+	ep, ok, err := e.endpointOfHub(hub, id)
+	if err != nil || !ok {
+		return false, err
+	}
+	return endpointLive(ep) && (ep.Reachable == nil || *ep.Reachable) && ep.HoldReason == "", nil
+}
+
 // endpointOfHub is the endpoint id of the Hub hub, whichever way the Hub's
 // directory is written: a seat's record is under its Hub's resolved path.
 func (e Env) endpointOfHub(hub core.HubKey, id string) (store.Endpoint, bool, error) {
