@@ -61,8 +61,15 @@ trust = "folder"
 region = "whole"
 unless_box = ["empty", "draft"]
 match = { any = [
-  # 2.1.358's question, a row of its own; Codex's goes on after it.
-  { line_regex = '^ *Trust this folder\?$' },
+  # 2.1.358's question, a row of its own (Codex's goes on after it), with the
+  # menu it belongs to: the other choice or the row of keys.
+  { all = [
+    { line_regex = '^ ?Trust this folder\? ?$' },
+    { any = [
+      { line_regex = '^ ?(❯ )?No, exit ?$' },
+      { line_regex = '^ ?enter to confirm · esc to cancel ?$' },
+    ] },
+  ] },
   { contains = "Quick safety check: Is this a project you created or one you trust" },
   { contains = "Do you trust the files in this folder?" },
   { contains = "Yes, I trust this folder" },

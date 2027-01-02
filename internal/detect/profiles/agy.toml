@@ -41,18 +41,25 @@ effect = "at_rest"
 # The question agy 1.6.7 asks in a folder its trustedWorkspaces does not name,
 # with "Yes, I trust this folder" preselected: Enter would save the trust. The
 # adapter starts agy with --settings carrying the folder's trust
-# (internal/trust), so the screen shows where that was not done. The question
-# and the answer each fill a row of their own; over a box of any kind, or inside
-# another line, they are only text.
+# (internal/trust), so the screen shows where that was not done. It is the
+# question or the answer, each a row of its own, with the menu they belong to:
+# the other choice or the row of keys. Without a menu, or over a box of any
+# kind, they are only text.
 [[dialogs]]
 id = "agy.trust_folder"
 kind = "trust"
 trust = "folder"
 region = "whole"
 unless_box = ["empty", "draft"]
-match = { any = [
-  { line_regex = '^ *Do you trust the contents of this project\?$' },
-  { line_regex = '^(>| ) Yes, I trust this folder$' },
+match = { all = [
+  { any = [
+    { line_regex = '^ ?Do you trust the contents of this project\? ?$' },
+    { line_regex = '^ ?(> )?Yes, I trust this folder ?$' },
+  ] },
+  { any = [
+    { line_regex = '^ ?(> )?No, exit ?$' },
+    { line_regex = '^ ?↑/↓ navigate · enter confirm ?$' },
+  ] },
 ] }
 
 [[states]]

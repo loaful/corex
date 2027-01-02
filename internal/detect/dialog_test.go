@@ -40,29 +40,34 @@ func TestEachHarnessTrustScreenIsRecognized(t *testing.T) {
 	}
 }
 
-// Today's folder-trust screens are recognized by their question and by their
-// answer, each alone: a harness that rewords one of them is still read.
-func TestTodaysFolderTrustScreensAreReadByQuestionOrAnswer(t *testing.T) {
-	for name, tc := range map[string]struct{ kind, question, answer string }{
-		"rex-claude-trust-folder":       {"claude", "Trust this folder?", "Yes, I trust this folder"},
-		"rex-claude-trust-folder-hooks": {"claude", "Trust this folder?", "Yes, I trust this folder"},
-		"rex-agy-trust-folder":          {"agy", "Do you trust the contents of this project?", "> Yes, I trust this folder"},
+// Today's folder-trust screens are recognized by their question or their
+// answer with the menu under them: a harness that rewords any one of the
+// question, the answer, the other choice, and the row of keys is still read.
+func TestTodaysFolderTrustScreensSurviveOneRewording(t *testing.T) {
+	claude := []string{"Trust this folder?", "Yes, I trust this folder", "No, exit", "enter to confirm"}
+	for name, tc := range map[string]struct {
+		kind   string
+		drawn  []string
+		answer string // what matches once the question is reworded
+	}{
+		"rex-claude-trust-folder":       {"claude", claude, "Yes, I trust this folder"},
+		"rex-claude-trust-folder-hooks": {"claude", claude, "Yes, I trust this folder"},
+		"rex-agy-trust-folder":          {"agy", []string{"Do you trust the contents of this project?", "Yes, I trust this folder", "No, exit", "navigate"}, "> Yes, I trust this folder"},
 	} {
-		vt := fixture(t, name)
-		for what, c := range map[string]struct{ drop, want string }{
-			"as drawn":             {"", tc.question},
-			"without its answer":   {tc.answer, tc.question},
-			"without its question": {tc.question, tc.answer},
-		} {
-			s := vt
-			if c.drop != "" {
-				if strings.Count(vt, c.drop) != 1 {
-					t.Fatalf("%s: %q is not drawn once", name, c.drop)
+		vt, question := fixture(t, name), tc.drawn[0]
+		for _, drop := range append([]string{""}, tc.drawn...) {
+			s, want := vt, question
+			if drop != "" {
+				if strings.Count(vt, drop) != 1 {
+					t.Fatalf("%s: %q is not drawn once", name, drop)
 				}
-				s = strings.Replace(vt, c.drop, "reworded", 1)
+				s = strings.Replace(vt, drop, "reworded", 1)
 			}
-			if subject, got := trustOf(t, tc.kind, s); subject != TrustFolder || got != c.want {
-				t.Errorf("%s %s: got %s %q, want %s %q", name, what, subject, got, TrustFolder, c.want)
+			if drop == question {
+				want = tc.answer
+			}
+			if subject, got := trustOf(t, tc.kind, s); subject != TrustFolder || got != want {
+				t.Errorf("%s without %q: got %s %q, want %s %q", name, drop, subject, got, TrustFolder, want)
 			}
 		}
 	}
@@ -85,13 +90,18 @@ func TestOrdinaryScreensAndQuotedPhrasesAreNotTrustScreens(t *testing.T) {
 		"agy screen quoted":    {"agy", fixture(t, "rex-agy-trust-folder") + fixture(t, "rex-agy-empty")},
 		// A draft that holds the question, and the question on a list in a
 		// transcript with no box on screen.
-		"claude draft":        {"claude", rule + "\n❯ Trust this folder?\n" + rule + "\n"},
-		"claude draft 2":      {"claude", rule + "\n❯ it says\n  Trust this folder?\n" + rule + "\n"},
-		"agy draft":           {"agy", rule + "\n> Do you trust the contents of this project?\n" + rule + "\n"},
-		"agy draft 2":         {"agy", rule + "\n> it says\n  Do you trust the contents of this project?\n" + rule + "\n"},
-		"claude listed":       {"claude", "To check:\n- Trust this folder?\n- the login\n"},
-		"agy listed":          {"agy", "To check:\n- Do you trust the contents of this project?\n- then answer Yes, I trust this folder\n- the login\n"},
-		"codex phrase on agy": {"agy", "  Trust this folder?\n  /Users/x/project\n\n  > Yes, trust this folder\n    No, exit\n"},
+		"claude draft":   {"claude", rule + "\n❯ Trust this folder?\n" + rule + "\n"},
+		"claude draft 2": {"claude", rule + "\n❯ it says\n  Trust this folder?\n" + rule + "\n"},
+		"agy draft":      {"agy", rule + "\n> Do you trust the contents of this project?\n" + rule + "\n"},
+		"agy draft 2":    {"agy", rule + "\n> it says\n  Do you trust the contents of this project?\n" + rule + "\n"},
+		"claude listed":  {"claude", "To check:\n- Trust this folder?\n- the login\n"},
+		"agy listed":     {"agy", "To check:\n- Do you trust the contents of this project?\n- then answer Yes, I trust this folder\n- the login\n"},
+		// A transcript that quotes the question, or agy's answer, as a row of
+		// its own, with no box on screen and no menu under it.
+		"claude quoted row":     {"claude", "The startup prompt reads:\n\n Trust this folder?\n\nOnly approve folders you recognize.\n"},
+		"agy quoted row":        {"agy", "The startup prompt reads:\n\nDo you trust the contents of this project?\n\nOnly approve folders you recognize.\n"},
+		"agy quoted answer row": {"agy", "The first choice is:\n\n> Yes, I trust this folder\n\nOnly approve folders you recognize.\n"},
+		"codex phrase on agy":   {"agy", "  Trust this folder?\n  /Users/x/project\n\n  > Yes, trust this folder\n    No, exit\n"},
 	} {
 		if subject, got := trustOf(t, tc.kind, tc.screen); subject != "" {
 			t.Errorf("%s: detected %s %q", name, subject, got)
