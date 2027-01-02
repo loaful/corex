@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
@@ -360,6 +362,7 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 			fmt.Fprintf(Diagnostics, "turn-limit mark for %s: %v\n", rec.Handle, err)
 		}
 	}
+	e.coordinatorStopped(ctx, rec)
 	peers, byHandle, crewLead := e.sessionPeersForError(rec)
 	to, why, found := core.ErrorRecipient(e.leadPeer(rec), peers, crewLead, code, func(h core.Handle) bool {
 		cand, ok := byHandle[h]
@@ -380,6 +383,78 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 		return err
 	}
 	return nil
+}
+
+// coordinatorStopped has the askers of the tasks that wait for rec, a Coordinator
+// whose turn ended in an error or at a limit, told so (owedWords), by a process that
+// outlives the hook.
+func (e Env) coordinatorStopped(ctx context.Context, rec agent) {
+	if !rec.holds(rec.Project) {
+		return
+	}
+	if _, stands, err := e.appointed(rec.Project); err != nil {
+		fmt.Fprintf(Diagnostics, "the appointment of the project %s: %v\n", rec.Project.Name, err)
+	} else if stands {
+		e.startProjectKeeper(ctx, rec.Project.Hub)
+	}
+}
+
+// failedTurn is how a turn ended that did not end by itself: at which moment, in
+// words, and with what detail of its harness.
+type failedTurn struct {
+	at          time.Time
+	how, detail string
+}
+
+// turnFailed is how rec's last turn ended, as its stop hook reported it, when it
+// ended in an error or at a limit; its next turn clears that.
+func (e Env) turnFailed(rec agent) (failedTurn, bool) {
+	if te, ok, err := e.Store.TurnError(rec.Handle); err == nil && ok && te.By == turnKey(rec) {
+		return failedTurn{at: te.At, how: "in an error", detail: te.Detail}, true
+	}
+	if tl, ok, err := e.Store.TurnLimit(rec.Handle); err == nil && ok && tl.By == turnKey(rec) {
+		return failedTurn{at: tl.At, how: "at a limit of its harness", detail: tl.Detail}, true
+	}
+	return failedTurn{}, false
+}
+
+// quotedDetail is a harness's own words in one line, quoted, "" for none.
+func quotedDetail(detail string) string {
+	if detail == "" {
+		return ""
+	}
+	return strconv.Quote(oneLine(detail, 300))
+}
+
+// doorbellComing reports whether a doorbell is on its way to the live agent rec:
+// mail that wakes it is unread, and nothing has told it of that mail yet. One that
+// was told and did not read is not rung for it again.
+func (e Env) doorbellComing(rec agent) (bool, error) {
+	root, h := e.Paths.Root(), string(rec.Handle)
+	ids, err := amq.Unread(root, h)
+	if err != nil || len(ids) == 0 {
+		return false, err
+	}
+	told, err := e.Store.Announced(rec.Handle)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range ids {
+		if told.IDs[id] {
+			continue
+		}
+		x, err := amq.ReadHeader(root, h, amq.BoxUnread, id)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // read, or refused to it, meanwhile
+		} else if err != nil {
+			fmt.Fprintf(Diagnostics, "whether %s rings %s: %v\n", id, h, err)
+			continue
+		}
+		if wakes(x.Passive(), x.Priority) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // desktopReserve is what a hook keeps of its budget for the desktop when

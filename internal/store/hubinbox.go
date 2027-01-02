@@ -48,7 +48,7 @@ const (
 )
 
 // Forms of a reply to a task (HubInboxEntry.Reply), which decide who is rung
-// for it (hubbell.go): a word on the way asks nothing of the sender, a question
+// for it (hubbell.go): a word on the way says that the task is taken up, a question
 // asks for an answer, and a task that cannot be done is over.
 const (
 	ReplyProgress = "progress"

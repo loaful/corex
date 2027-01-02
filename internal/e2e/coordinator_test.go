@@ -635,23 +635,31 @@ func TestEndedWhileACoordinatorIsOpened(t *testing.T) {
 	a.is("alpha2", "coordinator", true)
 }
 
-// A task nobody takes up is told of once, to its sender and on the desktop, with
-// no Epic open and no other corex process there to say it; a start that dies
-// pauses the project, and an untrusted folder opens no tab.
-func TestATaskNobodyTakesUpIsToldOfOnce(t *testing.T) {
-	a := newHubWorld(t, world{taskWaitsFor: "12s"})
+// The sender of a task hears each word of the Coordinator, and hears when nobody is
+// at work on it: the Coordinator's turn ended in an error, or its process was killed,
+// which no hook tells, with no Epic open and no other corex process there to see it.
+// A start that dies pauses the project, and an untrusted folder opens no tab.
+func TestTheSenderOfATaskHearsWhatHappens(t *testing.T) {
+	a := newHubWorld(t, world{})
 	a.sit("one", a.folder("alpha"))
 	a.run("p1", 0, "project", "appoint", "alpha", "--repo", "none", "--asked", "give alpha a coordinator")
 	n := a.run("p1", 0, "project", "send", "alpha", "--body", "look at this", "--asked", "x").seq()
 	if a.watcherRuns() {
 		t.Fatal("a watcher runs with no Epic open")
 	}
+	a.hears("one", "look at this")
+	a.run("one", 0, "hub", "reply", n, "--kind", "progress", "--body", "on it")
+	a.hears("p1", "on it")
+
+	a.turn("one")
+	if out, code := a.execIn(a.blocks["one"], `printf '{"session_id":"one","error":"server_error"}' | "$ADAPTER" hook stop-failure --agent claude`); code != 0 {
+		t.Fatalf("the failed turn: exit %d %s", code, out)
+	}
 	began := time.Now()
-	a.hears("p1", "hub:"+n)
-	t.Logf("p1 heard it %s after it was sent", time.Since(began).Round(time.Second))
+	a.hears("p1", "hub:"+n+" has neither an answer nor an Epic", "ended in an error")
+	t.Logf("p1 heard it %s after the turn ended", time.Since(began).Round(time.Second))
 	a.screen("hub:" + n)
 	told := len(a.desktopShown())
-	time.Sleep(14 * time.Second)
 	a.adapterRun("__internal", "hub-sweep", a.server, a.hub)
 	if got := len(a.desktopShown()); got != told {
 		t.Fatalf("told again: %q", a.desktopShown())
@@ -659,7 +667,12 @@ func TestATaskNobodyTakesUpIsToldOfOnce(t *testing.T) {
 	a.run("one", 0, "hub", "reply", n, "--body", "seen")
 	a.hears("p1", "seen")
 
-	a.leave("one")
+	m := a.run("p1", 0, "project", "send", "alpha", "--body", "and at this", "--asked", "x").seq()
+	a.hears("one", "and at this")
+	a.typeInto(a.blocks["one"], "crash")
+	a.hears("p1", "hub:"+m+" has neither an answer nor an Epic", "the Coordinator of alpha is gone")
+	a.screen("hub:" + m)
+
 	a.write(filepath.Join(a.dir, "dies"), "")
 	if d := a.run("p1", 0, "project", "send", "alpha", "--body", "second", "--asked", "x"); d.str("coordinator.status") != "not_opened" {
 		t.Fatal(d)

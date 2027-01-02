@@ -2906,7 +2906,8 @@ answer to the task under a dedupe key of its own, so it is said once whoever loo
 | all of its Epics are closed | where each stands, and what its lead last handed back | `result:<seq>` | yes |
 | the appointment ended, and no Epic was opened for it | it was not done | `result:<seq>` | yes |
 | the appointment ended while an Epic is open | who is gone, and `hub take <epic>` | `gone:<seq>` | no |
-| neither an answer nor an Epic for ten minutes | who should have taken it up; the desktop is told too, once its owner heard it (`tellsDesktop`) | `late:<seq>` | no |
+| neither an answer nor an Epic, and no Coordinator is there or about to come | that it is gone, or why none could be opened; the desktop is told too, once its owner heard it (`tellsDesktop`) | `left:<seq>:<word>` | no |
+| neither an answer nor an Epic, and the Coordinator's turn ended in an error or at a limit after the task came, with no doorbell on its way | how its turn ended; the desktop too | `stopped:<seq>:<word>` | no |
 
 An entry that does not settle its task says `on_the_way`, as does a `hub reply` to
 a task an open Epic is for. A settled task takes no second answer: a `hub reply` to
@@ -2916,11 +2917,22 @@ Epic has no link and so no view. All of them are kept under the Epic lifecycle l
 (`keepWords`), under which an Epic opens for a task or closes, an answer to a task
 is kept, and an appointment ends, so no two of these cross. `epic close` says the
 result itself (`answerClosed`), and `project dismiss` its words; the keeper and every
-sweep of the Hub (`HubSweep`) say what one that died left. The keeper alone tells
-of a late task: with no Epic open no other process of corex runs, so it rests until
-the task's time and then looks. An end records the last entry it found
+sweep of the Hub (`HubSweep`) say what one that died left. An end records the last entry it found
 (`ended_seq`): what is kept later is a message to a project with no Coordinator, and
 so is one kept before the appointment, or sent with `--informs`.
+
+No clock decides that nobody takes a task up (`unattended`): an event does. `<word>`
+in those two keys is the inbox number of the last reply on the way, 0 for none, so a
+Coordinator that goes on and stops again is told once, and one that said that it is on
+the task and then stops is told anew. A stop hook that reports an error or a limit of a
+Coordinator starts the keeper (`coordinatorStopped`). A process that is killed runs no
+hook, and with no Epic open no other process of corex runs; so while a task waits for a
+Coordinator the keeper rests and watches that process (`rest`). It watches the process
+and not the lease, which a harness gives up and takes again when its conversation is
+cleared. A keeper that is started meanwhile takes its place. A doorbell is on its way
+while mail that wakes the agent is unread and no hook or waker has told it of that mail
+(`doorbellComing`). Nothing tells of a Coordinator whose turn ends well and that forgets a
+task: the task stays on the project's list and in its start notice.
 
 The word goes to whoever asked (`asker`): the project the sender held, the sender, or
 the user's desktop, as an answer always did, or whoever took the result over with

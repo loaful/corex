@@ -163,9 +163,9 @@ func (e Env) spawnProjectKeeper(hub string) error { return e.spawnInternal(KeepV
 const KeepVerb = "desk-keep"
 
 // KeepProjects opens every Coordinator that the projects of the Hub directory hub owe,
-// says what is owed to the askers of their tasks, and returns once nothing is and
-// no task can be late any more. One keeper runs at a time and one waits for it:
-// any other has nothing to add, and returns.
+// says what is owed to the askers of their tasks, and returns once nothing is and no
+// task waits for a Coordinator that runs. One keeper runs at a time and one waits
+// for it: any other has nothing to add, and returns.
 func (e Env) KeepProjects(ctx context.Context, hub string) error {
 	// Its own state directory may be gone, as a test's is: it makes none anew.
 	if _, err := os.Stat(e.Paths.Home); err != nil {
@@ -198,7 +198,7 @@ func (e Env) KeepProjects(ctx context.Context, hub string) error {
 		} else if err != nil {
 			return err
 		}
-		late, terr := e.returnTasks(ctx, hub)
+		waits, terr := e.returnTasks(ctx, hub)
 		owed, err := e.owedOpenings(ctx, hub)
 		if err = errors.Join(err, terr); err != nil {
 			fmt.Fprintf(Diagnostics, "what the projects of %s owe: %v\n", hub, err)
@@ -215,7 +215,7 @@ func (e Env) KeepProjects(ctx context.Context, hub string) error {
 			go func() { done <- outcome{d, e.openCoordinator(ctx, w)} }()
 		}
 		if len(running) == 0 {
-			if err != nil || late.IsZero() || e.timings.keeperEnds || !e.rest(ctx, hub, woken, late) {
+			if err != nil || len(waits) == 0 || e.timings.keeperEnds || !e.rest(ctx, hub, woken, waits) {
 				return err
 			}
 			continue
@@ -233,17 +233,24 @@ func (e Env) KeepProjects(ctx context.Context, hub string) error {
 	}
 }
 
-// rest waits until a task may be late, or until somebody starts another keeper,
-// which has the one that rests look again. It is false when there is nothing to
-// come back to.
-func (e Env) rest(ctx context.Context, hub, woken string, until time.Time) bool {
-	for e.Now().Before(until) {
+// restFor is how long a keeper rests before it reads the records again, to end when
+// no task waits any more. What it has to tell never waits for it.
+const restFor = time.Minute
+
+// rest waits for the end of one of waits, which no hook tells when the process was
+// killed: with no Epic open, no other process of corex would see it. It is false
+// when there is nothing to come back to, or when somebody started another keeper,
+// which waits for this one to end and looks at every record itself.
+func (e Env) rest(ctx context.Context, hub, woken string, waits []taskWait) bool {
+	for until := e.Now().Add(restFor); e.Now().Before(until); {
 		if !sleep(ctx, e.awaitInterval()) {
 			return false
 		}
-		if now, err := e.Store.ProjectKeeperWoken(hub); err != nil {
+		if now, err := e.Store.ProjectKeeperWoken(hub); err != nil || now != woken {
 			return false
-		} else if now != woken {
+		}
+		if slices.ContainsFunc(waits, e.over) {
+			_ = e.Collect(ctx) // what its departure owes, before what its tasks do
 			return true
 		}
 	}

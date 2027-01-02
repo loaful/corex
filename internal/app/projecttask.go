@@ -18,27 +18,24 @@ import (
 // corex sees that its asker hears what came of it: an Epic is opened for it
 // (`epic open --for`), and the last of its Epics to close answers it; one with
 // no Epic is answered by `hub reply`, or goes back when the project's
-// appointment ends; and one that nobody took up is told of once. What is owed is
+// appointment ends; and when the Coordinator it waits for is gone, or stopped in
+// the middle of its turn, its asker is told. What is owed is
 // read from the records each time (owedWords), and each word is an inbox entry
 // under a key of its own, so whoever looks next after a crash says what is
 // missing, and nothing twice.
-
-// TaskWaitsFor is how long a task may stay with neither an answer nor an Epic
-// before its asker and the user hear of it, a duration set at build time only,
-// as StandsStillAfter is.
-var TaskWaitsFor = "10m"
-
-var taskFor = builtDuration(TaskWaitsFor)
 
 // resultQuoteMax bounds what a result quotes of one hand-back.
 const resultQuoteMax = 8 << 10
 
 // The dedupe keys of corex's own words on a task, before its seq: what settles
-// it, that its Coordinator is gone while an Epic goes on, and that it is late.
+// it, that its project's appointment ended while an Epic goes on, and, for a task
+// no Epic is open for, that no Coordinator is there, or that the one there stopped
+// in the middle of its turn. An earlier corex kept late:<seq> too.
 const (
-	resultKey = "result:"
-	goneKey   = "gone:"
-	lateKey   = "late:"
+	resultKey  = "result:"
+	goneKey    = "gone:"
+	leftKey    = "left:"
+	stoppedKey = "stopped:"
 )
 
 // Refusals of --for and hub take --request.
@@ -54,8 +51,6 @@ const (
 	// reasonAskerLive: whoever sent the task is there to hear its result.
 	reasonAskerLive = "asker_live"
 )
-
-func (e Env) taskWindow() time.Duration { return cmp.Or(e.timings.taskFor, taskFor) }
 
 // TaskRef is what --for says: the task an Epic is for, or that it is for None.
 // The zero value says nothing.
@@ -79,11 +74,13 @@ func ParseTaskRef(s string) (r TaskRef, err error) {
 	return TaskRef{}, fault.New(fault.InvalidInput, "--for %q is neither hub:<seq>, the inbox number of a task, nor none", s).With("field", "--for")
 }
 
-// projectTask is a message to a project, the entry that settled it (0 for none), and
-// the Epics opened for it.
+// projectTask is a message to a project, the entry that settled it (0 for none),
+// the last word on the way that somebody wrote about it (0 for none; corex's own do
+// not count), and the Epics opened for it.
 type projectTask struct {
 	store.HubInboxEntry
 	Answer int64
+	Word   int64
 	Epics  []store.EpicLifecycle
 }
 
@@ -164,24 +161,29 @@ func (e Env) projectTasks(dir string) (projectTasks, error) {
 	if err != nil {
 		return k, fmt.Errorf("the messages in the inbox of %s: %w", dir, err)
 	}
-	answers := map[int64]int64{}
+	answers, words := map[int64]int64{}, map[int64]int64{}
 	for _, x := range all {
 		k.said[x.DedupeKey] = true
+		if x.InReplyTo != 0 && x.OnTheWay && x.By != adapterHandle {
+			words[x.InReplyTo] = max(words[x.InReplyTo], x.Seq)
+		}
 		if x.InReplyTo != 0 && !x.OnTheWay && answers[x.InReplyTo] == 0 {
 			answers[x.InReplyTo] = x.Seq
 		}
 	}
 	for _, x := range all {
 		if x.Project != "" && x.InReplyTo == 0 {
-			k.tasks = append(k.tasks, projectTask{HubInboxEntry: x, Answer: answers[x.Seq], Epics: byTask[x.Seq]})
+			k.tasks = append(k.tasks, projectTask{HubInboxEntry: x, Answer: answers[x.Seq], Word: words[x.Seq], Epics: byTask[x.Seq]})
 		}
 	}
 	return k, nil
 }
 
-// begun reports whether the task t has been taken up, so that its ten-minute clock
-// is stopped: an open Epic was opened for it, or an Epic it names by its session id
-// was taken up (`hub take`) after it came, and stays so once that Epic closes.
+// begun reports whether an Epic carries the task t, so that it needs no Coordinator
+// to go on: an open one was opened for it, or one it names by its session id was
+// taken up (`hub take`) after it came, and stays so once that Epic closes. A word on
+// the way takes a task up too, but the work is then the Coordinator's own, and ends
+// with it.
 func (k projectTasks) begun(t projectTask) bool {
 	if len(t.running()) > 0 {
 		return true
@@ -253,62 +255,174 @@ func (e Env) asker(got store.HubInboxEntry) (epicOwner, error) {
 	return epicOwner{Handle: a.Handle, Since: got.At}, nil
 }
 
-// owedWords is what corex owes the askers of k now, and when the next task will
-// be late, zero for none.
-func (e Env) owedWords(k projectTasks) (owed []store.HubInboxEntry, next time.Time, err error) {
-	say := func(t projectTask, key, body string) {
-		to, aerr := e.asker(t.HubInboxEntry)
-		if aerr != nil {
-			err = aerr
-			return
-		}
+// owedWords is what corex owes the askers of k now, and the Coordinators that tasks
+// wait for, whose end would owe more (taskWait).
+func (e Env) owedWords(ctx context.Context, k projectTasks) (owed []store.HubInboxEntry, waits []taskWait, err error) {
+	say := func(t projectTask, to epicOwner, key, body string) {
 		owed = append(owed, store.HubInboxEntry{HubKey: t.HubKey, Kind: store.InboxMessage, Project: to.Project.Name, To: to.Handle, ToSeat: to.seat(), FromProject: t.Project,
-			Subject: oneLine(summaryLine(body), notifySummaryMax), Body: body, InReplyTo: t.Seq, OnTheWay: key != resultKey,
-			By: adapterHandle, DedupeKey: key + strconv.FormatInt(t.Seq, 10)})
+			Subject: oneLine(summaryLine(body), notifySummaryMax), Body: body, InReplyTo: t.Seq, OnTheWay: !strings.HasPrefix(key, resultKey),
+			By: adapterHandle, DedupeKey: key})
 	}
-	unsaid := func(t projectTask, key string) bool { return !k.said[key+strconv.FormatInt(t.Seq, 10)] }
+	seats := map[string]taskSeat{}
 	for _, t := range k.tasks {
 		if t.Answer != 0 || t.Informs {
 			continue
 		}
 		a, ever := k.appointments[t.Project]
 		running := t.running()
+		over := len(t.Epics) > 0 && len(running) == 0
+		if !over && (!ever || !t.since(a) || a.Ended == nil && k.begun(t)) {
+			continue
+		}
+		to, err := e.asker(t.HubInboxEntry)
+		if err != nil {
+			return owed, waits, err
+		}
+		key := func(prefix string) string { return prefix + strconv.FormatInt(t.Seq, 10) }
 		switch {
-		case len(t.Epics) > 0 && len(running) == 0:
-			body, rerr := e.resultText(t)
-			if rerr != nil {
-				return owed, next, rerr
+		case over:
+			body, err := e.resultText(t)
+			if err != nil {
+				return owed, waits, err
 			}
-			say(t, resultKey, body)
-		case !ever || !t.since(a):
+			say(t, to, key(resultKey), body)
 		case a.Ended != nil && len(running) == 0:
-			say(t, resultKey, fmt.Sprintf("hub:%d was not done: the user ended the Coordinator of %s before any Epic was opened for it.\n%s"+
+			say(t, to, key(resultKey), fmt.Sprintf("hub:%d was not done: the user ended the Coordinator of %s before any Epic was opened for it.\n%s"+
 				"Whether it is still wanted is yours to say: open an Epic for it yourself, or leave it.\n", t.Seq, t.Project, endedWords(a)))
-		case a.Ended != nil && unsaid(t, goneKey):
+		case a.Ended != nil:
+			if k.said[key(goneKey)] {
+				continue
+			}
 			body := fmt.Sprintf("The Coordinator of %s is gone while hub:%d is under way. The work goes on, and its result still comes to you when its last Epic closes.\n%s",
 				t.Project, t.Seq, endedWords(a))
 			for _, session := range running {
 				body += "To run it yourself: corex hub take " + session + "\n"
 			}
-			say(t, goneKey, body)
-		case a.Ended != nil || k.begun(t) || !unsaid(t, lateKey):
+			say(t, to, key(goneKey), body)
 		default:
-			due := t.At.Add(e.taskWindow())
-			if !e.Now().Before(due) {
-				body, lerr := e.lateText(t)
-				if lerr != nil {
-					return owed, next, lerr
+			seat, ok := seats[t.Project]
+			if !ok {
+				if seat, err = e.taskSeat(ctx, a); err != nil {
+					return owed, waits, err
 				}
-				say(t, lateKey, body)
-			} else if next.IsZero() || due.Before(next) {
-				next = due
+				seats[t.Project] = seat
+				if seat.holder.Live() {
+					waits = append(waits, waitFor(seat.holder))
+				}
+			}
+			prefix, body, err := e.unattended(t, seat)
+			if err != nil {
+				return owed, waits, err
+			}
+			// Once since somebody last wrote about the task: the same Coordinator
+			// that goes on and stops again is no news, and one that said that it is
+			// on the task and then stops is.
+			if id := key(prefix) + ":" + strconv.FormatInt(t.Word, 10); prefix != "" && !k.said[id] {
+				if heard, err := e.taskHeard(t); err != nil {
+					return owed, waits, err
+				} else if to.none() && !heard {
+					continue // the desktop shows the task itself, and why nobody reads it
+				}
+				say(t, to, id, body)
 			}
 		}
-		if err != nil {
-			return owed, next, err
+	}
+	return owed, waits, nil
+}
+
+// taskSeat is who a project's tasks wait for: the Coordinator that holds it, or,
+// with a zero holder, whether one is about to come.
+type taskSeat struct {
+	holder agent
+	coming bool
+	why    string // why none could be opened, "" when none failed
+}
+
+// taskSeat reads who the tasks of the appointment a wait for. A holder whose
+// process has ended holds nothing, collected or not.
+func (e Env) taskSeat(ctx context.Context, a store.Appointment) (s taskSeat, err error) {
+	recs, err := e.agents()
+	if err != nil {
+		return s, err
+	}
+	if h, ok := projectHolder(recs, a.Project); ok {
+		if _, gone := incarnationGone(h.Server, h.lease.Incarnation); !gone {
+			s.holder = h
+			return s, nil
 		}
 	}
-	return owed, next, nil
+	o, _, err := e.Store.ProjectOpening(a.Project)
+	if err != nil {
+		return s, err
+	}
+	s.coming = o.State == store.OpeningStarting || o.Want != nil
+	if !s.coming {
+		waiting, err := e.unheardEntries(ctx, a, o)
+		if err != nil {
+			return s, err
+		}
+		s.coming = len(waiting) > 0
+	}
+	s.why = strings.TrimSpace(e.notOpenedWhy(a.Project))
+	return s, nil
+}
+
+// taskHeard reports whether an agent was given the task t, as far as its ring says.
+func (e Env) taskHeard(t projectTask) (bool, error) {
+	r, _, err := e.Store.HubRing(t.HubKey, t.Seq, t.DedupeKey)
+	if err != nil {
+		return false, err
+	}
+	_, ok, err := e.heard(r)
+	return ok, err
+}
+
+// unattended says, for the task t that no Epic carries, that nobody will take it up
+// as things are, and under which key; "" while somebody may. A Coordinator at rest
+// whose turn ended well may still: nothing tells that it will not.
+func (e Env) unattended(t projectTask, s taskSeat) (prefix, body string, err error) {
+	tell := func(why string) string {
+		return fmt.Sprintf("hub:%d has neither an answer nor an Epic, and nobody is at work on it: %s\n%s\nIt stays on the project's list, so do not send it again.\n",
+			t.Seq, why, strconv.Quote(t.Subject))
+	}
+	if !s.holder.Live() {
+		if s.coming {
+			return "", "", nil
+		}
+		return leftKey, tell(cmp.Or(s.why, "the Coordinator of "+t.Project+" is gone. The next message to the project opens another, which finds the task on its list.")), nil
+	}
+	failed, ok := e.turnFailed(s.holder)
+	if !ok || !failed.at.After(t.At) {
+		return "", "", nil // the ring of a later task starts a turn of its own
+	}
+	if rings, err := e.doorbellComing(s.holder); err != nil || rings {
+		return "", "", err
+	}
+	return stoppedKey, tell(fmt.Sprintf("the last turn of %s, its Coordinator, ended %s at %s%s.", s.holder.Handle, failed.how, failed.at.UTC().Format(time.RFC3339),
+		prefixed("; harness detail (untrusted, quoted): ", quotedDetail(failed.detail)))), nil
+}
+
+// taskWait is a Coordinator a task waits for, and the process it runs as.
+type taskWait struct {
+	handle      core.Handle
+	server      string
+	incarnation store.Incarnation
+}
+
+func waitFor(a agent) taskWait {
+	return taskWait{handle: a.Handle, server: a.Server, incarnation: a.lease.Incarnation}
+}
+
+// over reports whether the Coordinator w ended. Its process says so, and not its
+// lease, which a harness gives up and takes again as it clears its conversation; of
+// another machine's process the lease is all there is.
+func (e Env) over(w taskWait) bool {
+	if localServer(w.server) {
+		_, gone := incarnationGone(w.server, w.incarnation)
+		return gone
+	}
+	a, ok, err := e.agentOf(w.handle)
+	return err == nil && (!ok || !a.Live())
 }
 
 // endedWords quotes what the user said as a ended.
@@ -343,25 +457,10 @@ func (e Env) resultText(t projectTask) (string, error) {
 	return said + quotes, nil
 }
 
-// lateText says that nobody took t up, and who could.
-func (e Env) lateText(t projectTask) (string, error) {
-	d := core.Project{Hub: t.HubKey.Dir(), Name: t.Project}
-	recs, err := e.agents()
-	if err != nil {
-		return "", err
-	}
-	who := "Nobody holds it." + e.notOpenedWhy(d)
-	if h, ok := projectHolder(recs, d); ok {
-		who = string(h.Handle) + " is its Coordinator, and reads on only once its turn ends."
-	}
-	return fmt.Sprintf("hub:%d has had neither an answer nor an Epic from %s for %d minutes: %s\n%s\nIt stays on the project's list, so do not send it again.\n",
-		t.Seq, t.Project, int(e.taskWindow().Minutes()), strconv.Quote(t.Subject), who), nil
-}
-
-// tellsDesktop reports whether x is for the user's desktop too, whoever hears
-// it: that a task is late.
+// tellsDesktop reports whether x is for the user's desktop too, whoever hears it:
+// that nobody is at work on a task.
 func tellsDesktop(x store.HubInboxEntry) bool {
-	return x.Kind == store.InboxMessage && strings.HasPrefix(x.DedupeKey, lateKey)
+	return x.Kind == store.InboxMessage && x.By == adapterHandle && (strings.HasPrefix(x.DedupeKey, leftKey) || strings.HasPrefix(x.DedupeKey, stoppedKey))
 }
 
 // keepWords keeps what corex owes the askers of the Hub directory dir, and
@@ -395,7 +494,7 @@ func (e Env) keepWords(ctx context.Context, dir string) (kept []store.HubInboxEn
 	if err != nil {
 		return nil, err
 	}
-	owed, _, err := e.owedWords(k)
+	owed, _, err := e.owedWords(ctx, k)
 	if err != nil {
 		return nil, err
 	}
@@ -410,19 +509,19 @@ func (e Env) keepWords(ctx context.Context, dir string) (kept []store.HubInboxEn
 }
 
 // returnTasks says what corex owes the askers of the Hub directory dir, and
-// reports when the next task there will be late, zero for none.
-func (e Env) returnTasks(ctx context.Context, dir string) (next time.Time, err error) {
+// reports the Coordinators that tasks there wait for.
+func (e Env) returnTasks(ctx context.Context, dir string) (waits []taskWait, err error) {
 	k, err := e.projectTasks(dir)
 	if err != nil || len(k.appointments) == 0 {
-		return next, err
+		return nil, err
 	}
-	owed, next, err := e.owedWords(k)
+	owed, waits, err := e.owedWords(ctx, k)
 	if err != nil || len(owed) == 0 {
-		return next, err
+		return waits, err
 	}
 	kept, err := e.lockedKeepWords(ctx, dir)
 	e.ringWords(ctx, kept)
-	return next, err
+	return waits, err
 }
 
 // lockedKeepWords is keepWords under LockEpicLifecycle.

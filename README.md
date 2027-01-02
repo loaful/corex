@@ -881,8 +881,9 @@ stays.
 A task written to such a project comes back to whoever sent it. The Coordinator opens
 its Epics with `corex epic open … --for hub:<seq>` (`--for none` when they are for no
 task), and when the last one closes, corex answers the sender with what was handed back,
-whoever closed it. A task that gets neither an answer nor an Epic in ten minutes is told
-to its sender and your desktop once. When you end the appointment, the tasks nobody
+whoever closed it. Each reply of the Coordinator rings the sender. When a task has neither
+an answer nor an Epic and the Coordinator leaves with no other to come, or its turn ends in an
+error, its sender and your desktop are told. When you end the appointment, the tasks nobody
 began go back undone. `corex hub take --request <seq>` has the result come to another
 agent when the sender is gone.
 

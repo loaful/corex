@@ -127,7 +127,7 @@ func (h HeldProject) notice(full, shown int) string {
 		"Every Epic you open belongs to this project, and its reports ring you. "+
 		"`corex project list` names the other projects, and `corex project send <project> --body \"…\"` writes to one.", d.Name, d.Hub, d.Page())
 	if h.Appointed {
-		s += " A task's sender hears the result, a question, or that it cannot be done, and not your word on the way. Opening an Epic for a task (`--for hub:<seq>`) or taking over the one it names (`hub take <session>`) stops its ten-minute clock."
+		s += " A task's sender waits for you and is rung by each reply: say once that you took it up (`hub reply <seq> --kind progress`), or open an Epic for it (`--for hub:<seq>`). If you leave, or your turn ends in an error, with neither an answer nor an Epic, its sender is told."
 	}
 	if left := h.items() - shown; left > 0 {
 		s += fmt.Sprintf(" %d of what waits here is not in this notice: run `corex project list --project %s` before anything else.", left, ShellWord(d.Name))
