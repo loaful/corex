@@ -29,13 +29,15 @@ const resultQuoteMax = 8 << 10
 
 // The dedupe keys of corex's own words on a task, before its seq: what settles
 // it, that its project's appointment ended while an Epic goes on, and, for a task
-// no Epic is open for, that no Coordinator is there, or that the one there stopped
-// in the middle of its turn. An earlier corex kept late:<seq> too.
+// no Epic is open for, that the Coordinator that read it is gone, that none could be
+// opened to read it, or that the one there stopped in the middle of its turn. An
+// earlier corex kept late:<seq> too.
 const (
-	resultKey  = "result:"
-	goneKey    = "gone:"
-	leftKey    = "left:"
-	stoppedKey = "stopped:"
+	resultKey   = "result:"
+	goneKey     = "gone:"
+	leftKey     = "left:"
+	unopenedKey = "unopened:"
+	stoppedKey  = "stopped:"
 )
 
 // Refusals of --for and hub take --request.
@@ -318,10 +320,15 @@ func (e Env) owedWords(ctx context.Context, k projectTasks) (owed []store.HubInb
 			// that goes on and stops again is no news, and one that said that it is
 			// on the task and then stops is.
 			if id := key(prefix) + ":" + strconv.FormatInt(t.Word, 10); prefix != "" && !k.said[id] {
-				if heard, err := e.taskHeard(t); err != nil {
-					return owed, waits, err
-				} else if to.none() && !heard {
-					continue // the desktop shows the task itself, and why nobody reads it
+				if prefix == unopenedKey {
+					// The desktop shows the task itself, and why nobody reads it, so
+					// this is for a sender that is there; one that comes back is
+					// told then, if it still holds.
+					if _, live, err := e.hearer(t.HubKey, to, 0); err != nil {
+						return owed, waits, err
+					} else if to.none() || !live {
+						continue
+					}
 				}
 				say(t, to, id, body)
 			}
@@ -388,6 +395,13 @@ func (e Env) unattended(t projectTask, s taskSeat) (prefix, body string, err err
 	if !s.holder.Live() {
 		if s.coming {
 			return "", "", nil
+		}
+		heard, err := e.taskHeard(t)
+		if err != nil {
+			return "", "", err
+		}
+		if !heard {
+			return unopenedKey, tell(cmp.Or(s.why, "no Coordinator of "+t.Project+" has read it.")), nil
 		}
 		return leftKey, tell(cmp.Or(s.why, "the Coordinator of "+t.Project+" is gone. The next message to the project opens another, which finds the task on its list.")), nil
 	}
@@ -458,7 +472,8 @@ func (e Env) resultText(t projectTask) (string, error) {
 }
 
 // tellsDesktop reports whether x is for the user's desktop too, whoever hears it:
-// that nobody is at work on a task.
+// that nobody is at work on a task any more. Of a task that nobody read the desktop
+// shows the task itself.
 func tellsDesktop(x store.HubInboxEntry) bool {
 	return x.Kind == store.InboxMessage && x.By == adapterHandle && (strings.HasPrefix(x.DedupeKey, leftKey) || strings.HasPrefix(x.DedupeKey, stoppedKey))
 }
