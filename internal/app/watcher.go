@@ -187,8 +187,8 @@ func (e Env) ringTracked(ctx context.Context, x store.HubInboxEntry, tracker *at
 		tracker.settle(x.DedupeKey)
 		return
 	}
-	if o.LeftToEndpoint && err == nil {
-		return // nothing failed: the next look asks again
+	if o.LeftToEndpoint {
+		return // the next look decides again (sweepEntry)
 	}
 	tracker.recordFailure(x.DedupeKey, now)
 }

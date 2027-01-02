@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -153,6 +154,64 @@ func TestTheSupervisorDecidesAgainWhileAnEndpointMayTell(t *testing.T) {
 				t.Fatalf("%s later: shown %q, want the one notice", left, *shown)
 			}
 		})
+	}
+}
+
+// Rex failing while an entry is left to its endpoint puts off the ring of the
+// owner, not the user's notice: the desktop still has its turn on time.
+func TestARexOutageDoesNotPutOffTheDesktopsTurn(t *testing.T) {
+	e, session, hub := humanQueueWorld(t)
+	at := e.Now().UTC()
+	now := &at
+	e.Now = func() time.Time { return *now }
+	openRingStore(t, e, hub)
+	shown := onDesktop(&e)
+	term := e.Rex.(*fakeTerm)
+	term.inspectErr = errors.New("rex timed out")
+	tracker := newAttentionRingTracker()
+	x := keepAttentionRow(t, e, hub, session, attentionQuestion, "Which branch?", *now, "question-1")
+	e.reconcileHubLocal(context.Background(), hub, tracker)
+	// The endpoint begins late enough that the backoff of a failed ring (10 s,
+	// 20 s, 40 s) would skip the looks at the grace's end.
+	looks(e, hub, now, tracker, 2*watchEvery)
+	*now = now.Add(2 * time.Second)
+	it := rowIntervention(t, e, session, store.InterventionLeadQuestion, x)
+	if _, err := e.ReportDelivery(context.Background(), noEnv, DeliveryRequest{Hub: hub, Occurrence: it.ID, State: store.SlotBegun, Selection: it.Delivery.Selection}); err != nil {
+		t.Fatal(err)
+	}
+	looks(e, hub, now, tracker, endpointGrace-watchEvery)
+	if len(*shown) != 0 {
+		t.Fatalf("shown %q while its endpoint may still tell", *shown)
+	}
+	looks(e, hub, now, tracker, 2*watchEvery)
+	if len(*shown) != 1 || !strings.Contains((*shown)[0], "Its owner may not have been told.") {
+		t.Fatalf("once the grace is over: shown %q, want the one notice", *shown)
+	}
+}
+
+// A hand-back left to an endpoint needs a look to come back for it: handing back
+// starts the Hub's supervisor when none runs, as the lead may end with no hook
+// that would.
+func TestAHandBackLeftToAnEndpointStartsTheSupervisor(t *testing.T) {
+	e, _, shown, _, _, hub := unheardWorld(t)
+	started := filepath.Join(t.TempDir(), "started")
+	e.SelfBin = filepath.Join(t.TempDir(), "self.sh")
+	if err := os.WriteFile(e.SelfBin, []byte("#!/bin/sh\necho \"$*\" >>'"+started+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	handBackNow(t, *e, "## Review queue\nPR #9\n")
+	if len(*shown) != 0 {
+		t.Fatalf("shown %q while its endpoint may still tell", *shown)
+	}
+	want := "__internal supervise " + hub
+	for end := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		b, _ := os.ReadFile(started)
+		if strings.Contains(string(b), want) {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("started %q, want %q", b, want)
+		}
 	}
 }
 

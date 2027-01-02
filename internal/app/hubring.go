@@ -122,7 +122,8 @@ type ringOutcome struct {
 	Unheard bool
 	Untold  agent
 	// LeftToEndpoint: an endpoint may still tell the user, so the desktop waits
-	// (endpointGrace). Nothing failed, and the next look decides again.
+	// (endpointGrace), and the next look decides again, whatever became of this
+	// one's look at the owner.
 	LeftToEndpoint bool
 }
 
@@ -138,6 +139,17 @@ func (o ringOutcome) settled() bool {
 func (e Env) ringHub(ctx context.Context, x store.HubInboxEntry) {
 	if _, err := e.ringFresh(ctx, x); err != nil {
 		fmt.Fprintf(Diagnostics, "ring for inbox entry %d: %v\n", x.Seq, err)
+	}
+}
+
+// ringLeadsWord is ringHub for what an Epic's lead says to the user. An entry
+// left to an endpoint needs a look to come back for it, and the lead may end
+// with no hook that starts the Hub's supervisor, so this does when none runs.
+// The caller holds no lock.
+func (e Env) ringLeadsWord(ctx context.Context, x store.HubInboxEntry) {
+	e.ringHub(ctx, x)
+	if err := e.ensureSupervisor(x.HubKey.Dir()); err != nil {
+		fmt.Fprintf(Diagnostics, "%v\n", err)
 	}
 }
 
@@ -230,11 +242,13 @@ func (e Env) tellUser(ctx context.Context, x store.HubInboxEntry, o ringOutcome)
 				return o, nil
 			}
 		case !closed && now.Before(until):
-			o.LeftToEndpoint = true
 			if r.OwedAt.IsZero() {
 				r.OwedAt = now
-				return o, e.Store.PutHubRing(r)
+				if err := e.Store.PutHubRing(r); err != nil {
+					return o, err
+				}
 			}
+			o.LeftToEndpoint = true
 			return o, nil
 		default:
 			why := noticeNoOwner
@@ -1039,8 +1053,10 @@ func (e Env) sweepEntry(ctx context.Context, hub core.HubKey, x store.HubInboxEn
 		tracker.settle(x.DedupeKey)
 		return true
 	}
-	if o.LeftToEndpoint && err == nil {
-		return false // nothing failed: the next look asks again
+	if o.LeftToEndpoint {
+		// The desktop's turn comes on its own time: a failed look at the owner
+		// does not put off the next one.
+		return false
 	}
 	tracker.recordFailure(x.DedupeKey, now)
 	return false

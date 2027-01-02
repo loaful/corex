@@ -95,10 +95,10 @@ func (e Env) RecordHandBackWith(ctx context.Context, loc Location, r HandBackReq
 	// rings first: it is news the Operator has not heard either. A retry of
 	// that same report keeps the entry it backfilled, which rings once.
 	if backfilled != nil {
-		e.ringHub(ctx, *backfilled)
+		e.ringLeadsWord(ctx, *backfilled)
 	}
 	if kept != nil && (backfilled == nil || kept.HubKey != backfilled.HubKey || kept.Seq != backfilled.Seq) {
-		e.ringHub(ctx, *kept)
+		e.ringLeadsWord(ctx, *kept)
 	}
 	return h, changed, err
 }

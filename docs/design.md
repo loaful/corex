@@ -3341,7 +3341,9 @@ A desktop notice takes nothing from the slot: an endpoint that tells the user
 after its grace tells them a second time, and nobody is told never. Choosing
 another endpoint starts no new wait, and each look of the supervisor decides
 again, so the desktop takes over within a look (`watchEvery`, 5 s) of the
-grace's end or of a report that ends it. The entry waits on in the Hub's inbox
+grace's end or of a report that ends it, a failed look at the owner in between
+included. A lead's hand-back, question, or flare starts the Hub's supervisor
+when none runs (`ringLeadsWord`). The entry waits on in the Hub's inbox
 (`store.HubWaits`, route `no_live_owner`) for an owner, whose next arrival rings
 it.
 
