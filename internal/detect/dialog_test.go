@@ -40,6 +40,34 @@ func TestEachHarnessTrustScreenIsRecognized(t *testing.T) {
 	}
 }
 
+// Today's folder-trust screens are recognized by their question and by their
+// answer, each alone: a harness that rewords one of them is still read.
+func TestTodaysFolderTrustScreensAreReadByQuestionOrAnswer(t *testing.T) {
+	for name, tc := range map[string]struct{ kind, question, answer string }{
+		"rex-claude-trust-folder":       {"claude", "Trust this folder?", "Yes, I trust this folder"},
+		"rex-claude-trust-folder-hooks": {"claude", "Trust this folder?", "Yes, I trust this folder"},
+		"rex-agy-trust-folder":          {"agy", "Do you trust the contents of this project?", "Yes, I trust this folder"},
+	} {
+		vt := fixture(t, name)
+		for what, c := range map[string]struct{ drop, want string }{
+			"as drawn":             {"", tc.question},
+			"without its answer":   {tc.answer, tc.question},
+			"without its question": {tc.question, tc.answer},
+		} {
+			s := vt
+			if c.drop != "" {
+				if strings.Count(vt, c.drop) != 1 {
+					t.Fatalf("%s: %q is not drawn once", name, c.drop)
+				}
+				s = strings.Replace(vt, c.drop, "reworded", 1)
+			}
+			if subject, got := trustOf(t, tc.kind, s); subject != TrustFolder || got != c.want {
+				t.Errorf("%s %s: got %s %q, want %s %q", name, what, subject, got, TrustFolder, c.want)
+			}
+		}
+	}
+}
+
 func TestOrdinaryScreensAndQuotedPhrasesAreNotTrustScreens(t *testing.T) {
 	rule := strings.Repeat("─", 40)
 	for name, tc := range map[string]struct{ kind, screen string }{
@@ -50,8 +78,12 @@ func TestOrdinaryScreensAndQuotedPhrasesAreNotTrustScreens(t *testing.T) {
 		"empty":      {"claude", ""},
 		"idle":       {"claude", fixture(t, "claude-empty")},
 		// Another harness's phrase is not this harness's dialog.
-		"codex phrase on claude": {"claude", "  Hooks need review\n› 1. Review hooks\n"},
-		"codex phrase on agy":    {"agy", "  Trust this folder?\n  /Users/x/project\n\n  > Yes, trust this folder\n    No, exit\n"},
+		"codex phrase on claude":        {"claude", "  Hooks need review\n› 1. Review hooks\n"},
+		"codex folder phrase on claude": {"claude", "  Trust this folder? Codex can read, edit, and run files here.\n› 1. Trust and continue\n"},
+		// A transcript quoting today's screens above an empty input box.
+		"claude screen quoted": {"claude", fixture(t, "rex-claude-trust-folder") + rule + "\n❯ \n" + rule + "\n"},
+		"agy screen quoted":    {"agy", fixture(t, "rex-agy-trust-folder") + fixture(t, "rex-agy-empty")},
+		"codex phrase on agy":  {"agy", "  Trust this folder?\n  /Users/x/project\n\n  > Yes, trust this folder\n    No, exit\n"},
 	} {
 		if subject, got := trustOf(t, tc.kind, tc.screen); subject != "" {
 			t.Errorf("%s: detected %s %q", name, subject, got)

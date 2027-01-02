@@ -1,7 +1,9 @@
 # The harness coverage contract (spec §3.4): one fixture per state a profile
 # declares, each a VT capture and the OSC status beside it, marked rex-captured
 # (from `rex capture --format=vt`) or synthetic (written or edited by hand, or
-# captured elsewhere; the note says which). An empty vt is an absent capture.
+# captured elsewhere; the note says which). A capture whose folder path or
+# user's own status line was taken out is still rex-captured, and its note says
+# what was. An empty vt is an absent capture.
 # expect holds detect's verdict and each consumer outcome that applies to the
 # harness: doorbell (deferral code, or write), startup (the outcome of a wait
 # whose every look reads the fixture, "" keeps waiting; only a blocked status
@@ -81,8 +83,25 @@ expect = { box = "missing", dialog = "permission_countdown", rule = "claude.perm
 [[fixture]]
 harness = "claude"
 state = "trust_folder"
+vt = "rex-claude-trust-folder.ansi"
+provenance = "rex-captured"
+note = "Claude Code 2.1.358 in a new folder; the folder path is replaced"
+expect = { box = "missing", dialog = "trust:folder", rule = "claude.trust_folder", doorbell = "trust_screen", close = "no_state", startup = "trust_screen", blocked = "episode" }
+
+[[fixture]]
+harness = "claude"
+state = "trust_folder"
+vt = "rex-claude-trust-folder-hooks.ansi"
+provenance = "rex-captured"
+note = "the same in a folder with hooks of its own, which the screen does not mention; the folder path is replaced"
+expect = { box = "missing", dialog = "trust:folder", rule = "claude.trust_folder", doorbell = "trust_screen", close = "no_state", startup = "trust_screen", blocked = "episode" }
+
+[[fixture]]
+harness = "claude"
+state = "trust_folder"
 vt = "synthetic-claude-trust-folder.ansi"
 provenance = "synthetic"
+note = "an earlier version's question, with the trust preselected"
 expect = { box = "missing", dialog = "trust:folder", rule = "claude.trust_folder", doorbell = "trust_screen", close = "no_state", startup = "trust_screen", blocked = "episode" }
 
 [[fixture]]
@@ -140,6 +159,14 @@ provenance = "synthetic"
 note = "Codex's approval report carries no kind"
 status = { state = "blocked", app = "codex" }
 expect = { box = "draft", rule = "unmatched_osc_blocked", doorbell = "agent_blocked", close = "blocked", startup = "blocked", blocker = "unknown", blocked = "episode" }
+
+[[fixture]]
+harness = "codex"
+state = "trust_folder"
+vt = "rex-codex-trust-folder.ansi"
+provenance = "rex-captured"
+note = "codex-cli 0.180.0 in a new folder; the folder path is replaced, padded to the same width"
+expect = { box = "draft", dialog = "trust:folder", rule = "codex.trust_folder", doorbell = "trust_screen", close = "no_state", startup = "trust_screen", blocked = "episode" }
 
 [[fixture]]
 harness = "codex"
@@ -220,6 +247,14 @@ vt = "rex-agy-empty.ansi"
 provenance = "rex-captured"
 status = { state = "blocked", kind = "permission", msg = "Approve bash: rm -rf build", app = "antigravity" }
 expect = { box = "empty", rule = "unmatched_osc_blocked", doorbell = "agent_blocked", close = "blocked", startup = "blocked", blocker = "permission", blocked = "episode" }
+
+[[fixture]]
+harness = "agy"
+state = "trust_folder"
+vt = "rex-agy-trust-folder.ansi"
+provenance = "rex-captured"
+note = "agy 1.6.7 in a new folder; the folder path is replaced, and the row of the user's own status line is blank"
+expect = { box = "missing", dialog = "trust:folder", rule = "agy.trust_folder", doorbell = "trust_screen", close = "no_state", startup = "trust_screen", blocked = "episode" }
 
 [[fixture]]
 harness = "agy"

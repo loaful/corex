@@ -50,8 +50,9 @@ footer_dialog = { footer_reach = 20, options_reach = 12, lead_prefix = "⚠", le
 match = { regex = '^⚠\x{FE0F}? ?Claude Code will automatically block this request in \d+:\d{2}, to avoid holding up an unattended session Do you want [^⚠│]*\?$' }
 
 # Trust screens save their answer for every later session in the folder, and
-# Enter picks the preselected "trust". A phrase over an empty box is only
-# transcript text (an agent quoting the dialog).
+# Enter picks whatever is preselected: "trust" in earlier versions, "No, exit"
+# since (Claude Code 2.1.358), which ends the session. A phrase over an empty
+# box is only transcript text (an agent quoting the dialog).
 [[dialogs]]
 id = "claude.trust_folder"
 kind = "trust"
@@ -59,6 +60,8 @@ trust = "folder"
 region = "whole"
 unless_box = ["empty"]
 match = { any = [
+  # 2.1.358's question, which ends its row; Codex's goes on after it.
+  { line_regex = 'Trust this folder\?$' },
   { contains = "Quick safety check: Is this a project you created or one you trust" },
   { contains = "Do you trust the files in this folder?" },
   { contains = "Yes, I trust this folder" },
