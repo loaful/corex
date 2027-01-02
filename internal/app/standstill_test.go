@@ -289,20 +289,115 @@ func TestAnErrorTellsOfAStandstillAtOnce(t *testing.T) {
 		}
 	}
 
-	if err := w.mailAs(context.Background(), "codex-01", "codex-02", "todo", "Review S2", "the range", 0); err != nil {
-		t.Fatal(err)
-	}
-	ids, err := amq.Unread(w.Paths.Root(), "codex-02")
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.ref = ids[len(ids)-1]
-	w.asked = w.clock
-	w.owes("codex-02", "codex-01")
+	w.asks("codex-02")
 	w.works("codex-02")
 	w.fails("codex-02")
 	if got := w.heard(); len(got) != 2 {
 		t.Errorf("told %d times after it stopped over another request, want 2: %q", len(got), got)
+	}
+}
+
+// asks has the lead ask by for one more review, now.
+func (w *stillWorld) asks(by core.Handle) {
+	w.t.Helper()
+	f, ok := unwrapQueue(w.AMQ).(*amq.Fake)
+	if !ok {
+		w.t.Fatal("amq itself computes what is open")
+	}
+	if err := w.mailAs(context.Background(), "codex-01", by, "todo", "Review another", "the range", 0); err != nil {
+		w.t.Fatal(err)
+	}
+	ids, err := amq.Unread(w.Paths.Root(), string(by))
+	if err != nil || len(ids) == 0 {
+		w.t.Fatalf("the mail of %s: %v (%v)", by, ids, err)
+	}
+	ref := ids[len(ids)-1]
+	f.OpenObligations.Obligations = append(f.OpenObligations.Obligations, amq.Obligation{
+		Key: ref, Opener: amq.Opener{ID: ref, Kind: "todo", Subject: "Review another", Created: w.clock},
+		OwedBy: amq.Party{Handle: string(by)}, OwedTo: amq.Party{Handle: "codex-01"}, State: "open",
+	})
+}
+
+// One row tells of everything that has stopped by then: two requests to one agent, or
+// two agents at once. None of them makes another row when one of them stops again.
+func TestOneStandstillTellsOfAllThatStopped(t *testing.T) {
+	for name, by := range map[string]core.Handle{"two requests to one": "codex-02", "two agents": "codex-03"} {
+		t.Run(name, func(t *testing.T) {
+			w := newStillWorld(t)
+			needsFake(t, w.Env)
+			w.asks(by)
+			w.works("codex-02")
+			w.works(by)
+			w.fails("codex-02")
+			w.fails(by)
+			if got := w.heard(); len(got) != 1 || strings.Count(got[0], "Its last turn ended in an error at ") != 2 {
+				t.Fatalf("told %d times of both, want once: %q", len(got), got)
+			}
+			for range 2 {
+				w.works("codex-02")
+				w.fails("codex-02")
+				if got := w.heard(); len(got) != 1 {
+					t.Fatalf("told %d times after one stopped again: %q", len(got), got)
+				}
+				w.clock = w.clock.Add(standsStillAfter + time.Minute)
+				if got := w.heard(); len(got) != 1 {
+					t.Fatalf("told %d times by the clock: %q", len(got), got)
+				}
+			}
+		})
+	}
+}
+
+// An error from before the request says nothing of it: the doorbell was typed, and the
+// turn that it starts is not recorded yet.
+func TestAnOldErrorStopsNoNewRequest(t *testing.T) {
+	w := newStillWorld(t)
+	needsFake(t, w.Env)
+	w.fails("codex-02")
+	w.turn("codex-02", core.TurnIdle)
+	w.clock = w.clock.Add(5 * time.Minute)
+	w.ref, w.asked = "", w.clock
+	unwrapQueue(w.AMQ).(*amq.Fake).OpenObligations.Obligations = nil
+	w.asks("codex-02")
+	w.turn("codex-02", core.TurnIdle) // as if no doorbell were on its way, so that the error alone decides
+	w.rung("codex-02")
+	if got := w.heard(); len(got) != 0 {
+		t.Fatalf("an error from before the request told of it: %q", got)
+	}
+	w.works("codex-02")
+	w.fails("codex-02")
+	if got := w.heard(); len(got) != 1 {
+		t.Errorf("told %d times of the error that came after it, want once: %q", len(got), got)
+	}
+}
+
+// The owner's word to the lead of an Epic it heard of starts the clock again: a lead
+// that runs and stops with nothing changed is told of once more, after the thirty
+// minutes.
+func TestAfterTheOwnersWordTimeTellsAgain(t *testing.T) {
+	w := newStillWorld(t)
+	w.works("codex-02")
+	w.fails("codex-02")
+	w.rung("codex-01")
+	w.turn("codex-01", core.TurnIdle)
+	if got := w.heard(); len(got) != 1 {
+		t.Fatalf("told %d times, want once: %q", len(got), got)
+	}
+	w.clock = w.clock.Add(time.Minute)
+	if _, _, err := w.Store.AppendHubInbox(context.Background(), w.hub, store.HubInboxEntry{Kind: store.InboxOperator, Epic: w.key.SessionID, HubKey: core.NewHubKey(fakeServer, w.hub), Body: "look at the reviewer", DedupeKey: "word"}, w.clock); err != nil {
+		t.Fatal(err)
+	}
+	w.works("codex-01")
+	w.turn("codex-01", core.TurnIdle)
+	stopped := w.clock
+	for _, at := range []struct {
+		after time.Duration
+		want  int
+	}{{0, 1}, {standsStillAfter - time.Second, 1}, {standsStillAfter, 2}, {5 * time.Hour, 2}} {
+		w.clock = stopped.Add(at.after)
+		if got := w.heard(); len(got) != at.want {
+			t.Fatalf("told %d times %s after the lead stopped again, want %d: %q", len(got), at.after, at.want, got)
+		}
 	}
 }
 
@@ -370,6 +465,14 @@ func TestWhatOnlyTimeTellsOfAStandstill(t *testing.T) {
 			w.works("codex-02")
 			w.turn("codex-02", core.TurnIdle)
 			w.rollout("codex-02", codexIncomplete(w.clock))
+		},
+		"a doorbell that starts no turn": func(w *stillWorld) {
+			w.works("codex-02")
+			if err := w.sendSystem(context.Background(), "codex-02", "codex-01", "codex-02: turn_error", "its turn ended in an error"); err != nil {
+				w.t.Fatal(err)
+			}
+			w.fails("codex-02")
+			w.rung("codex-01")
 		},
 		"a doorbell that never lands": func(w *stillWorld) {
 			w.works("codex-02")

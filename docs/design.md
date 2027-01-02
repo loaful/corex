@@ -1034,19 +1034,24 @@ gateway.
   `status` may be a word on the way and settles nothing.
   No agent is written to, started, or ended for it: this is a glance for the
   owner, who decides.
-  - An event tells it at the watcher's next look (`stops`): the stop hook of the one
+  - An event tells it at the watcher's next look (`stopsOf`): the stop hook of the one
     whose move it is reported an error or a limit, or it left. It does not while a
     doorbell is on its way to a member (`doorbellComing`): the mail about that very
     error wakes the lead, and the owner hears only when the lead's turn ended with
-    nobody at work. Nor does it while an agent has a command running. The row is kept
-    once for the agent, the cause, and the request, so it does not come again when the
-    agent goes on and stops for the same. What stops the lead has rows of its own
-    (`lead_turn_error`, `lead_turn_limit`, `lead_departed`), and no second one here.
+    nobody at work. Nor does it while an agent has a command running. A stop is the
+    agent, the cause, and the request (`stopOf`); one from before the request, or before
+    the answer the agent waited for, is none. The row is kept under the moment of the last
+    move and every stop that held by then (`standstillName`), so its owner has heard each
+    of them: none of them makes another row, also when the agent goes on and stops for
+    the same. Once the owner has sent the Epic a word after that, time tells again. What
+    stops the lead has rows of its own (`lead_turn_error`, `lead_turn_limit`,
+    `lead_departed`), and no second one here.
   - Time tells the rest, after 30 minutes (`StandsStillAfter`, set at build time only),
     or 90 while an agent has a command running in the background (`backgroundPatience`).
     No event tells of a turn that ended well without the answer, of a harness that
     hangs in its turn, of an error that no hook reported (its transcript may still
-    show it), or of a doorbell that never lands.
+    show it), of a doorbell that starts no turn, or of an Epic that stands still as
+    before after the owner's word to it.
   - A move is a request, an adoption or departure, a turn's start or end
     (`turn/`), a new transcript row, or the owner's word to the Epic. One row
     is kept per standstill that time tells: none while the newest one is younger than the last
