@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -121,6 +122,8 @@ type world struct {
 	standsStillAfter string
 	// taskWaitsFor is the same for app.TaskWaitsFor.
 	taskWaitsFor string
+	// observeEvery is the same for app.ObserveEvery.
+	observeEvery string
 	// source is another checkout of corex to build the world's adapter from.
 	source string
 }
@@ -173,7 +176,7 @@ func newRestartableWorld(t *testing.T) *world {
 }
 
 // newWorldWith is a world with the options (restore, desktop,
-// standsStillAfter, taskWaitsFor, source) of o.
+// standsStillAfter, taskWaitsFor, observeEvery, source) of o.
 func newWorldWith(t *testing.T, o world) *world {
 	t.Helper()
 	if testing.Short() {
@@ -207,18 +210,23 @@ func newWorldWith(t *testing.T, o world) *world {
 	if adapterErr != nil {
 		t.Fatal(adapterErr)
 	}
-	adapter := adapterBin
+	// Each world runs the adapter under a path of its own: a process is then
+	// known to be this world's by the program it runs, whatever its arguments
+	// (the supervisor of a world with no Hub has none that tell), and the
+	// adapter names itself by that path, which a symbolic link would not do.
+	adapter := filepath.Join(t.TempDir(), "corex")
 	flags := ""
-	for name, v := range map[string]string{"StandsStillAfter": o.standsStillAfter, "TaskWaitsFor": o.taskWaitsFor} {
+	for name, v := range map[string]string{"StandsStillAfter": o.standsStillAfter, "TaskWaitsFor": o.taskWaitsFor, "ObserveEvery": o.observeEvery} {
 		if v != "" {
 			flags += " -X github.com/loaful/corex/internal/app." + name + "=" + v
 		}
 	}
 	if flags != "" || o.source != "" {
-		adapter = filepath.Join(t.TempDir(), "corex")
 		if err := buildAdapterFrom(o.source, adapter, flags); err != nil {
 			t.Fatal(err)
 		}
+	} else if err := os.Link(adapterBin, adapter); err != nil {
+		t.Fatal(err)
 	}
 	w := &world{
 		t: t, dir: dir, server: "unix://" + filepath.Join(dir, "s"),
@@ -390,7 +398,13 @@ func (w *world) stopWakers() {
 	}
 }
 
-func (w *world) watcherPattern() string { return "__internal watch " + w.server + " " }
+// watcherPattern is the command line of the world's supervisors, which watch
+// the sessions of a Hub, or those of no Hub ("-"), and of the watcher per
+// session that an adapter older than they are starts (the worlds that go back
+// to one).
+func (w *world) watcherPattern() string {
+	return regexp.QuoteMeta(w.adapter) + " __internal (supervise|watch) "
+}
 
 func (w *world) watcherRuns() bool {
 	return exec.Command("pgrep", "-f", w.watcherPattern()).Run() == nil

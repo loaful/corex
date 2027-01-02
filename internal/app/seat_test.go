@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -237,6 +238,10 @@ func TestAProjectAnswerGoesToTheChannelSeatThatAsked(t *testing.T) {
 	if x[0].FromSeat != core.ChannelSeat("notes") || res.Seq != x[0].Seq {
 		t.Errorf("the message: from_seat %q seq %d, want channel:notes at %d", x[0].FromSeat, res.Seq, x[0].Seq)
 	}
+	// Nobody holds the project, so the message itself is the user's to hear of.
+	if len(*shown) != 1 || !strings.Contains((*shown)[0], "Nobody holds the project desk") {
+		t.Errorf("the message: shown on the desktop %q", *shown)
+	}
 	// The user answers it: the answer is for the seat that asked.
 	user := Operator{Loc: Location{Server: fakeServer}}
 	if _, err := e.SendToLeadFor(ctx, user, HubSendRequest{Hub: hub, ReplyTo: x[0].Seq, Body: "the export is done"}); err != nil {
@@ -249,8 +254,8 @@ func TestAProjectAnswerGoesToTheChannelSeatThatAsked(t *testing.T) {
 	if x[1].ToSeat != core.ChannelSeat("notes") || x[1].To != "" {
 		t.Errorf("the answer: to_seat %q to %q, want channel:notes and no handle", x[1].ToSeat, x[1].To)
 	}
-	if len(*shown) != 0 {
-		t.Errorf("shown on the desktop: %q", *shown)
+	if len(*shown) != 1 {
+		t.Errorf("the answer: shown on the desktop %q", *shown)
 	}
 }
 

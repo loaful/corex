@@ -550,8 +550,8 @@ func TestWatcherCatchUpSweepsTheHub(t *testing.T) {
 		if _, rings := attentionRows(t, e, hub); rings != 0 || ringStateOf(t, e, x) != store.RingSuppressed {
 			t.Fatalf("closed Epic: %d rings, ring %q", rings, ringStateOf(t, e, x))
 		}
-		if waits, err := e.Store.HubWaits(hubKey); err != nil || len(waits) != 0 || len(*shown) != 0 {
-			t.Fatalf("closed Epic: waiting %v %v, shown %q; want its unheard row suppressed, shown nothing", waits, err, *shown)
+		if waits, err := e.Store.HubWaits(hubKey); err != nil || len(waits) != 0 || len(*shown) != 1 {
+			t.Fatalf("closed Epic: waiting %v %v, shown %q; want its unheard row shown once", waits, err, *shown)
 		}
 
 		// A damaged ring record and turn-limit file: the watcher's look

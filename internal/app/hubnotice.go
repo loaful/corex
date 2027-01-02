@@ -11,13 +11,14 @@ import (
 	"github.com/loaful/corex/internal/store"
 )
 
-// A Hub inbox entry nobody can hear is shown on the user's desktop, once
-// (carryRing). The notice names the Epic, what waits, why nobody heard it, and
-// what the user can do: open an agent in the project the Epic belongs to, in its
-// folder, or, for an Epic of no project, have any agent of the Hub take it over
-// (TakeEpic). The report itself stays in the inbox. A message says who sent it
-// and names the project it is for. An event of no Epic (hub notify's) is shown by
-// its ref and the hint its program gave.
+// A Hub inbox entry nobody can hear is shown on the user's desktop, once,
+// unless an endpoint of the Hub tells the user (tellUser). The notice names the
+// Epic, what waits, why nobody heard it, and what the user can do: open an
+// agent in the project the Epic belongs to, in its folder, or, for an Epic of
+// no project, have any agent of the Hub take it over (TakeEpic). The report
+// itself stays in the inbox. A message says who sent it and names the project
+// it is for. An event of no Epic (hub notify's) is shown by its ref and the
+// hint its program gave.
 //
 // A click on the notice leads to the pane where the user can go on with it
 // (clickPane): the Epic's lead (leadPane), the agent that may not have been
@@ -25,14 +26,13 @@ import (
 // is late with a task. A closed Epic, a program's event, and any other message
 // to one who is not there have none.
 
-// noticeWhy is why an entry is shown on the desktop. An entry with no live
-// owner is not one of them: it waits in the Hub's inbox, and the human queue's
-// delivery slot picks who is told (the desktop is one human endpoint among the
-// seats, not the ring's fallback).
+// noticeWhy is why an entry is shown on the desktop.
 type noticeWhy int
 
 const (
-	noticeUnresolved noticeWhy = iota
+	noticeNoOwner noticeWhy = iota
+	noticeUnresolved
+	noticeClosed
 	noticeEvent
 )
 
@@ -73,6 +73,8 @@ func (e Env) clickPane(x store.HubInboxEntry, why noticeWhy, untold agent) Locat
 		return holder.pane()
 	case why == noticeUnresolved:
 		return untold.pane()
+	case why == noticeNoOwner && x.Epic != "":
+		return e.leadPane(core.SessionKey{Server: x.HubKey.Server(), SessionID: x.Epic})
 	case why == noticeEvent:
 		return e.answererPane(x)
 	}
@@ -139,11 +141,21 @@ func (e Env) entryNotice(x store.HubInboxEntry, why noticeWhy) (title, text stri
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "%v\n", err)
 	}
-	if d := owner.Project; !d.IsZero() {
+	if d := owner.Project; !d.IsZero() && why != noticeClosed {
 		return e.projectNoticeText(d, name, entryWhat(x), where, why)
 	}
-	reason := "Its owner may not have been told."
-	if _, client, err := e.Store.EpicOrigin(x.Epic); err == nil && !client {
+	var reason string
+	switch {
+	case why == noticeClosed:
+		reason = "The Epic closed before anyone heard it."
+	case why == noticeUnresolved:
+		reason = "Its owner may not have been told."
+	case owner.channel():
+		reason = fmt.Sprintf("Its owner %s cannot be reached.", owner.name())
+	default:
+		reason = "No live agent owns this Epic."
+	}
+	if _, client, err := e.Store.EpicOrigin(x.Epic); why != noticeClosed && err == nil && !client {
 		reason += " Any agent in that directory can take it over."
 	}
 	return "corex: " + name, fmt.Sprintf("%s waits %s. %s", entryWhat(x), where, reason)
@@ -163,11 +175,12 @@ func (e Env) messageNotice(x store.HubInboxEntry, why noticeWhy, where string) (
 	}
 	what := entryWhat(x)
 	if x.Project == "" {
-		reason := fmt.Sprintf("%s is not there.", x.To)
+		to := cmp.Or(string(x.To), string(x.ToSeat))
+		reason := fmt.Sprintf("%s is not there.", to)
 		if why == noticeUnresolved {
-			reason = fmt.Sprintf("%s may not have been told.", x.To)
+			reason = fmt.Sprintf("%s may not have been told.", to)
 		}
-		return "corex: " + string(x.To), fmt.Sprintf("%s waits %s. %s", what, where, reason)
+		return "corex: " + to, fmt.Sprintf("%s waits %s. %s", what, where, reason)
 	}
 	return e.projectNoticeText(core.Project{Hub: x.HubKey.Dir(), Name: x.Project}, "", what, where, why)
 }

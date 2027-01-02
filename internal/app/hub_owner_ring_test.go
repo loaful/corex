@@ -148,12 +148,10 @@ func onDesktop(e *Env) *[]string {
 
 // With its owner gone (departed, or its block unreachable), or with no owner
 // at all (an Epic opened outside Rex), a report rings nobody, however lately
-// the user spoke to another personal agent of the Hub: the inbox keeps it and
-// lists it as waiting. It is not shown on the desktop: the desktop is one
-// human endpoint among the seats, and the delivery slot (S3) is what tells
-// the human of what waits. An owner recorded only on the Hub's link to the
-// Epic is the owner too.
-func TestAReportWithNoLiveOwnerWaitsInTheInbox(t *testing.T) {
+// the user spoke to another personal agent of the Hub: it is shown on the
+// desktop once and the inbox keeps it. An owner recorded only on the Hub's
+// link to the Epic is the owner too.
+func TestAReportWithNoLiveOwnerIsShownOnTheDesktop(t *testing.T) {
 	ctx := context.Background()
 	handBack := func(t *testing.T, e Env) {
 		t.Helper()
@@ -161,22 +159,10 @@ func TestAReportWithNoLiveOwnerWaitsInTheInbox(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	wantShown := func(t *testing.T, shown *[]string) {
+	wantShown := func(t *testing.T, shown *[]string, n int) {
 		t.Helper()
-		if len(*shown) != 0 {
-			t.Errorf("shown on the desktop: %q, want nothing: an unowned ring is the inbox's to keep", *shown)
-		}
-	}
-	// waits fails unless the Hub lists its entry as waiting.
-	waits := func(t *testing.T, e Env, hub string) {
-		t.Helper()
-		x, err := e.Store.HubInbox(hub)
-		if err != nil || len(x) == 0 {
-			t.Fatalf("the inbox: %+v %v", x, err)
-		}
-		seqs, err := e.Store.HubWaits(x[0].HubKey)
-		if err != nil || len(seqs) != 1 || seqs[0] != x[0].Seq {
-			t.Errorf("waiting: %v %v; want the entry %d waiting", seqs, err, x[0].Seq)
+		if len(*shown) != n {
+			t.Errorf("shown on the desktop: %q, want %d notices", *shown, n)
 		}
 	}
 	t.Run("owner departed", func(t *testing.T) {
@@ -191,25 +177,26 @@ func TestAReportWithNoLiveOwnerWaitsInTheInbox(t *testing.T) {
 		leave(t, e, "claude-09")
 		handBack(t, e)
 		wantRings(t, e, diag, 0, 0)
-		wantShown(t, shown)
+		wantShown(t, shown, 1)
+		if n := (*shown)[0]; !strings.Contains(n, "auth refresh") || !strings.Contains(n, "Hand-back 1") || !strings.Contains(n, hub) || strings.Contains(n, "PR #9") {
+			t.Errorf("the notice: %q; want the Epic, the hand-back, and the Hub, not the report", n)
+		}
+		// Nothing shows it again: not a retry, not a sweep.
 		x, err := e.Store.HubInbox(hub)
 		if err != nil || len(x) != 1 || x[0].Kind != store.InboxHandBack {
 			t.Fatalf("the inbox: %+v %v; want the hand-back kept", x, err)
 		}
-		waits(t, e, hub)
-		// Nothing shows it, and a retry or a sweep leaves it waiting.
 		e.ringHub(ctx, x[0])
 		for range 2 {
 			if err := e.HubSweep(ctx, x[0].HubKey); err != nil {
 				t.Fatal(err)
 			}
 		}
-		wantShown(t, shown)
-		wantPanes(t, panes)
+		wantShown(t, shown, 1)
+		wantPanes(t, panes, "block:o")
 		wantRings(t, e, diag, 0, 0)
-		waits(t, e, hub)
 	})
-	// Its lead left too: no notice leads anywhere, since there is none.
+	// Its lead left too: the notice leads to where it was.
 	t.Run("owner and lead departed", func(t *testing.T) {
 		e, key, hub, _ := ownerWorld(t, "")
 		onDesktop(&e)
@@ -221,11 +208,10 @@ func TestAReportWithNoLiveOwnerWaitsInTheInbox(t *testing.T) {
 			leave(t, e, a.Handle)
 		}
 		e.ringHub(ctx, ringRow(t, e, key, hub, "left"))
-		wantPanes(t, panes)
-		waits(t, e, hub)
+		wantPanes(t, panes, lead.Block)
 	})
 	t.Run("owner unreachable", func(t *testing.T) {
-		e, _, hub, diag := ownerWorld(t, "claude-09")
+		e, _, _, diag := ownerWorld(t, "claude-09")
 		term := e.Rex.(*fakeTerm)
 		term.mu.Lock()
 		term.closed = append(term.closed, "block:p")
@@ -233,16 +219,14 @@ func TestAReportWithNoLiveOwnerWaitsInTheInbox(t *testing.T) {
 		shown := onDesktop(&e)
 		handBack(t, e)
 		wantRings(t, e, diag, 0, 0)
-		wantShown(t, shown)
-		waits(t, e, hub)
+		wantShown(t, shown, 1)
 	})
 	t.Run("no owner", func(t *testing.T) {
-		e, _, hub, diag := ownerWorld(t, "")
+		e, _, _, diag := ownerWorld(t, "")
 		shown := onDesktop(&e)
 		handBack(t, e)
 		wantRings(t, e, diag, 0, 0)
-		wantShown(t, shown)
-		waits(t, e, hub)
+		wantShown(t, shown, 1)
 	})
 	t.Run("owner on the link", func(t *testing.T) {
 		e, key, hub, diag := ownerWorld(t, "")
@@ -253,7 +237,7 @@ func TestAReportWithNoLiveOwnerWaitsInTheInbox(t *testing.T) {
 		shown := onDesktop(&e)
 		handBack(t, e)
 		wantRings(t, e, diag, 1, 0)
-		wantShown(t, shown)
+		wantShown(t, shown, 0)
 	})
 	// claude-09 is first adopted at adopted; the Epic was opened (or linked)
 	// an hour ago by the claude-09 of that time.
@@ -285,13 +269,12 @@ func TestAReportWithNoLiveOwnerWaitsInTheInbox(t *testing.T) {
 	for _, onLink := range []bool{false, true} {
 		where := map[bool]string{false: "lifecycle", true: "link"}[onLink]
 		t.Run("owner's handle taken afresh, on the "+where, func(t *testing.T) {
-			e, _, hub, diag := ownerWorld(t, "claude-09")
+			e, _, _, diag := ownerWorld(t, "claude-09")
 			shown := onDesktop(&e)
 			recorded(t, e, 0, onLink)
 			handBack(t, e)
 			wantRings(t, e, diag, 0, 0)
-			wantShown(t, shown)
-			waits(t, e, hub)
+			wantShown(t, shown, 1)
 		})
 		t.Run("owner since before the record, on the "+where, func(t *testing.T) {
 			e, _, _, diag := ownerWorld(t, "claude-09")

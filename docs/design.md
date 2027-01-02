@@ -2875,10 +2875,10 @@ written: another is never tried in its place. The agent starts in the user's lan
 with one constant prompt (`core.CoordinatorPrompt`) that points at the inbox and
 quotes nobody, and that is no turn of the user's (`userPrompt`).
 
-An entry nobody heard is shown nothing on the desktop: it waits in the Hub's
-inbox. A ring that opens a Coordinator waits with the reason, and a refusal or a
-pause rings again, with the reason; a keeper that died in between has that done by
-the next.
+An entry nobody heard is the user's to hear of (When the desktop does) and waits in the
+Hub's inbox. A ring that opens a Coordinator waits with the reason, shown
+nothing, and a refusal or a pause rings again, with the reason; a keeper that
+died in between has that done by the next.
 `project send` exits 0 once the message is kept and waits up to 45 s to say what came
 of it (`coordinator`); an appointment waits as long.
 
@@ -2979,8 +2979,7 @@ inbox, and the user's apart from them when there are any (`--asked`), as an
 entry of kind `message` that names the project (`project`), the sender (`by`), and the
 project the sender holds (`from_project`). It goes the way a report goes
 (`messageOwner`, `carryRing`): the holder of the moment is rung, and the message
-waits in the Hub's inbox for the next holder, shown nothing on the desktop (the
-human queue's delivery slot picks who is told).
+shows on the desktop at once and waits in the Hub's inbox for the next holder.
 The result has the project's seat, so the sender knows at once whether anybody is
 there. Any Operator sends one, an agent that does not hold its project included, but not to the
 project it holds (`own_project`); an Epic's agents are refused as they are for every
@@ -3321,14 +3320,35 @@ between two tries rings the new one. A ring its target read, or holds
 unread while it still runs the lease it was rung under, is heard: nobody is
 rung for that entry again, whoever owns the Epic later.
 
-**When the desktop does.** The desktop is one human endpoint among the seats:
-a ring shows nothing on it for an entry nobody heard. Such an entry waits in
-the Hub's inbox (`store.HubWaits`, route `no_live_owner`): no owner lives; the
-owner left with the ring unread; the Epic is of a project nobody holds. Its
-owner's next arrival rings it all the same, and what waits for the human is
-the human queue's to pick (its delivery slot), not the ring's. An entry the
-desktop is shown (`showEntry`) has no one to ring it: a notice (`hub notify`),
-an answer that names nobody, a message to the user its owner heard
+**When the desktop does.** An entry no agent can hear is the user's to hear of,
+and one place decides from whom (`tellUser`): from the endpoint the human queue
+chose for it (its delivery slot, below), or from the desktop, the human endpoint
+that is always there. No agent can hear it when no owner lives; when the owner
+left with the ring unread; when the Epic is of a project nobody holds and no
+Coordinator is opened for it; when the owner is an endpoint (`channel:<id>`)
+that is down, unreachable, or held, whose event the journal keeps all the same;
+when Rex cannot be asked about the owner, which may be there and is rung later;
+and when its Epic closed first.
+
+| The entry's delivery slot | The desktop |
+| --- | --- |
+| none: no endpoint is registered, none can be told, or the entry raises no occurrence (a message to a project) | shows it at once |
+| `chosen`, or `begun` with no outcome | leaves it to the endpoint for `endpointGrace`: 30 s from when the user was owed the entry (`owed_at` of its ring) for a begin, and 30 s from the begin for an outcome; then shows it |
+| `uncertain`, or the occurrence was resolved without an accepted delivery | shows it at once |
+| `accepted` | stays silent |
+
+A desktop notice takes nothing from the slot: an endpoint that tells the user
+after its grace tells them a second time, and nobody is told never. Choosing
+another endpoint starts no new wait, and each look of the supervisor decides
+again, so the desktop takes over within a look (`watchEvery`, 5 s) of the
+grace's end or of a report that ends it, a failed look at the owner in between
+included. A lead's hand-back, question, or flare starts the Hub's supervisor
+when none runs (`ringLeadsWord`). The entry waits on in the Hub's inbox
+(`store.HubWaits`, route `no_live_owner`) for an owner, whose next arrival rings
+it.
+
+The desktop also shows an entry that has no one to ring: a notice (`hub
+notify`), an answer that names nobody, a message to the user its owner heard
 (`tellsDesktop`), and a post that stays unresolved. The notice names the Epic,
 what waits, and its `hub:<seq>`; for an Epic of a project it names the project
 and the folder to open an agent in. The ring record's `shown_at` is written
@@ -3336,9 +3356,9 @@ only after the desktop took the notice, so a notice that failed, or that
 `COREX_NO_DESKTOP` turned off, counts as not shown and is owed at the next
 sweep; a crash between the two steps may show an entry twice and never leaves
 it recorded and unshown.
-An entry nobody heard when its Epic closes is settled (`epic_closed`): it rings
-nobody and is shown nothing. While an Epic is closing its entries wait for the
-close to end.
+An entry nobody heard when its Epic closes rings nobody: it is shown, unless an
+endpoint told the user of it, with no grace, and is then settled
+(`epic_closed`). While an Epic is closing its entries wait for the close to end.
 
 **Taking an Epic over.** `corex hub take <session>` makes the calling
 personal agent the Epic's owner (`TakeEpic`): rings, notices, `epic list`, and
@@ -3912,6 +3932,8 @@ token, and the endpoint's begin is a compare-and-swap on the selection it
 read from `epic state` (a slot chosen again since is `delivery_slot_moved`,
 one that is no longer eligible `delivery_not_eligible`), then `--state
 accepted --ref <id>` or `--state uncertain` says what became of the delivery.
+A slot that tells nobody in time leaves the entry to the desktop (When the
+desktop does).
 
 ### Claiming the delivery
 
@@ -4641,10 +4663,13 @@ with none, the Epic's opening) and shows it as a field of its own,
   a commit after the answer `rework`: whatever the answer said, the branch has
   moved on from what was reviewed. It only raises: never past `rework`, and never
   a Slice the lead said is `approved`, `done`, or `blocked`.
-- **When.** At the read, at most 3 seconds for an Epic and four side by side. A
-  panel looks at most every 30 seconds, off the loop that writes its stream, and
-  tells what it saw as a change. Nothing is stored, so a watcher of an earlier
-  version changes nothing, and what cannot be read only leaves evidence out.
+- **When.** The Hub's supervisor reads it, for at most 3 seconds an Epic and at
+  most every 30 seconds (`ObserveEvery`), and stores it as the Epic state's
+  `observed` (`refreshObserved`); `epic list`, `epic show`, `epic state`, and the
+  panel show the stored one and read no Git. So a commit or a review shows up to
+  about 35 seconds late. What was seen since an earlier record of the lead is not
+  shown beside a newer one (`cachedObserved`), and a source that cannot be read
+  leaves the last observation standing.
 
 ### Cockpit
 

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
@@ -44,14 +45,15 @@ import (
 //     its writer saw return with no id and no copy (AMQ.Post returns once
 //     amq's process is reaped) is a clean negative, which a retry posts
 //     again.
-//  6. Wait: an entry nobody heard waits in the Hub's inbox (store.HubWaits)
-//     until an owner hears it or its Epic closes. It is not shown on the
-//     user's desktop: the desktop is one human endpoint among the seats, and
-//     what is owed the human is the human queue's to pick (its delivery
-//     slot). An entry nobody heard when its Epic closes rings nobody and is
-//     shown nothing. What is shown on the desktop is an entry for nobody, a
-//     message to the user its owner heard, and a post that stays unresolved:
-//     once, recorded after the desktop took it.
+//  6. Tell the user: an entry nobody heard is the user's to hear of
+//     (tellUser): from the endpoint the human queue chose for it, while that
+//     one takes it up, else from the desktop, the human endpoint that is
+//     always there. It then waits in the Hub's inbox (store.HubWaits) until
+//     an owner hears it or its Epic closes. An entry nobody heard when its
+//     Epic closes is told the same way, and rings nobody. The desktop is
+//     shown an entry once, recorded after it took the notice; it also shows
+//     an entry for nobody, a message to the user its owner heard, and a post
+//     that stays unresolved.
 //
 // A message to a project is of no Epic, and goes the same way to the project's
 // holder (messageOwner). An entry for nobody (hub notify's, an answer to the
@@ -114,6 +116,15 @@ type ringOutcome struct {
 	Route     string
 	// Opening: nobody can hear the entry, and a Coordinator is opened for it.
 	Opening bool
+	// Unheard: no agent can hear the entry now, so the user is told (tellUser).
+	// Untold is the agent that may be there all the same, when Rex could not
+	// say.
+	Unheard bool
+	Untold  agent
+	// LeftToEndpoint: an endpoint may still tell the user, so the desktop waits
+	// (endpointGrace), and the next look decides again, whatever became of this
+	// one's look at the owner.
+	LeftToEndpoint bool
 }
 
 // settled reports whether the entry needs nothing more.
@@ -128,6 +139,17 @@ func (o ringOutcome) settled() bool {
 func (e Env) ringHub(ctx context.Context, x store.HubInboxEntry) {
 	if _, err := e.ringFresh(ctx, x); err != nil {
 		fmt.Fprintf(Diagnostics, "ring for inbox entry %d: %v\n", x.Seq, err)
+	}
+}
+
+// ringLeadsWord is ringHub for what an Epic's lead says to the user. An entry
+// left to an endpoint needs a look to come back for it, and the lead may end
+// with no hook that starts the Hub's supervisor, so this does when none runs.
+// The caller holds no lock.
+func (e Env) ringLeadsWord(ctx context.Context, x store.HubInboxEntry) {
+	e.ringHub(ctx, x)
+	if err := e.ensureSupervisor(x.HubKey.Dir()); err != nil {
+		fmt.Fprintf(Diagnostics, "%v\n", err)
 	}
 }
 
@@ -159,10 +181,142 @@ func (e Env) ringEntry(ctx context.Context, x store.HubInboxEntry, fresh bool) (
 		// recorded too, and proves nothing.
 		e.noteInterventionRoute(ctx, x, o)
 	}
+	if o.Unheard {
+		// After the route: an occurrence it escalated has its delivery slot.
+		var terr error
+		o, terr = e.tellUser(ctx, x, o)
+		err = errors.Join(err, terr)
+	}
 	return o, err
 }
 
-// ringOnce is ringEntry but for the keeper.
+// endpointGrace is how long the desktop leaves an entry nobody heard to the
+// endpoints the human queue chooses for it: from when the user was owed it
+// (HubRing.OwedAt) until one begins the delivery, and again from the begin
+// until it says that it went out. An endpoint that runs and does neither has
+// told nobody, and the user is not left without the notice; one that does so
+// later tells them a second time.
+const endpointGrace = 30 * time.Second
+
+// tellUser sees to it that the user hears of x, which no agent can hear (o):
+// the one place that decides it, for an Epic's entry and a message alike. An
+// endpoint that holds x's delivery slot has endpointGrace to tell them;
+// without one, or once it let that pass, the desktop shows x, once. x waits
+// on for an owner either way, but for a closed Epic's, whose ring is
+// suppressed here once the user was told.
+func (e Env) tellUser(ctx context.Context, x store.HubInboxEntry, o ringOutcome) (ringOutcome, error) {
+	unlock, err := e.Store.LockNotify(ctx)
+	if err != nil {
+		return o, err
+	}
+	defer unlock()
+	r, ok, err := e.Store.HubRing(x.HubKey, x.Seq, x.DedupeKey)
+	if err != nil {
+		return o, err
+	}
+	if !ok {
+		r = store.HubRing{Hub: x.HubKey, Seq: x.Seq, DedupeKey: x.DedupeKey}
+	}
+	if r.State() == store.RingSuppressed {
+		return ringOutcome{Status: ringSuppressed, Shown: !r.ShownAt.IsZero(), Route: routeSuppressed}, nil
+	}
+	if s, ok, err := e.heard(r); err != nil {
+		return o, err
+	} else if ok {
+		// Rung by another process since.
+		return ringOutcome{Status: ringDelivered, To: s.Target.Handle, MessageID: s.MessageID, Route: routeOwnerHeard}, e.Store.SetHubWait(x.HubKey, x.Seq, false)
+	} else if !r.SeatedAt.IsZero() {
+		return ringOutcome{Status: ringDelivered, ToSeat: r.Seat, Route: routeOwnerHeard}, e.Store.SetHubWait(x.HubKey, x.Seq, false)
+	}
+	closed := o.Route == routeEpicClosed
+	if r.ShownAt.IsZero() {
+		now := e.Now().UTC()
+		told, until, err := e.endpointTells(x, cmp.Or(r.OwedAt, now))
+		if err != nil {
+			// A slot that cannot be read holds no notice back.
+			fmt.Fprintf(Diagnostics, "the delivery slot of inbox entry %d: %v\n", x.Seq, err)
+		}
+		switch {
+		case told:
+			if !closed {
+				return o, nil
+			}
+		case !closed && now.Before(until):
+			if r.OwedAt.IsZero() {
+				r.OwedAt = now
+				if err := e.Store.PutHubRing(r); err != nil {
+					return o, err
+				}
+			}
+			o.LeftToEndpoint = true
+			return o, nil
+		default:
+			why := noticeNoOwner
+			switch {
+			case closed:
+				why = noticeClosed
+			case o.Untold.Handle != "":
+				why = noticeUnresolved
+			}
+			if shown, err := e.showEntry(ctx, x, &r, why, o.Untold); err != nil || !shown {
+				return o, err
+			}
+		}
+	}
+	o.Shown = !r.ShownAt.IsZero()
+	if !closed {
+		return o, nil
+	}
+	r.Suppressed = store.RingEpicClosed
+	if err := e.Store.PutHubRing(r); err != nil {
+		return o, err
+	}
+	o.Status = ringSuppressed
+	return o, e.Store.SetHubWait(x.HubKey, x.Seq, false)
+}
+
+// endpointTells reports whether an endpoint told the user of the occurrence x
+// raised (its delivery was accepted), and, while one may still do so, until
+// when the desktop leaves x, owed to the user since owed, to it. Both are zero
+// when no endpoint does: x raised no occurrence (a message to a project), none
+// can be told, the occurrence was resolved (no endpoint may report it any
+// more), or the outcome is not known, which is no word that the user was told.
+func (e Env) endpointTells(x store.HubInboxEntry, owed time.Time) (told bool, until time.Time, err error) {
+	if x.Epic == "" {
+		return false, time.Time{}, nil
+	}
+	st, ok, err := e.Store.EpicStateOf(x.Epic)
+	if err != nil || !ok {
+		return false, time.Time{}, err
+	}
+	src, hasSource := rowSource(x)
+	for _, it := range st.Interventions {
+		// An Epic of several Hubs has a row in each for one hand-back, and
+		// the occurrence names the first.
+		if !(hasSource && it.HasSource(src.Hub, src.StoreID, src.Seq)) &&
+			!(x.Kind == store.InboxHandBack && it.Kind == store.InterventionHandBack && it.HandBackSeq == x.HandBackSeq) {
+			continue
+		}
+		d := it.Delivery
+		switch {
+		case d == nil:
+		case d.State == store.SlotAccepted:
+			return true, time.Time{}, nil
+		case it.Status != store.InterventionOpen:
+		case d.State == store.SlotChosen:
+			until = owed.Add(endpointGrace)
+		case d.State == store.SlotBegun && d.BegunAt != nil:
+			// A begin after the desktop's turn came buys no more time.
+			until = owed.Add(endpointGrace)
+			if d.BegunAt.Before(until) {
+				until = d.BegunAt.Add(endpointGrace)
+			}
+		}
+	}
+	return false, until, nil
+}
+
+// ringOnce is ringEntry but for the keeper, the route, and the user.
 func (e Env) ringOnce(ctx context.Context, x store.HubInboxEntry, fresh bool) (ringOutcome, error) {
 	if x.HubKey == "" || x.Seq == 0 || x.DedupeKey == "" {
 		return ringOutcome{Status: ringSilent, Route: routeSilent}, nil
@@ -279,14 +433,8 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 		return waitingFor(routeEpicClosing), nil
 	case epicClosed:
 		// The Epic is closed and nobody heard the entry: it rings nobody,
-		// and no notice of it is shown here. The desktop is one human
-		// endpoint among the seats; what is owed the human is the human
-		// queue's to pick (its delivery slot), not the ring's.
-		r.Suppressed = store.RingEpicClosed
-		if err := e.Store.PutHubRing(r); err != nil {
-			return waiting, err
-		}
-		return ringOutcome{Status: ringSuppressed, Route: routeEpicClosed}, nil
+		// and is suppressed once the user was told (tellUser).
+		return ringOutcome{Status: ringWaiting, Route: routeEpicClosed, Unheard: true}, nil
 	}
 	to, err := e.entryOwner(x)
 	if err != nil {
@@ -294,17 +442,31 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 	}
 	if to.channel() {
 		// A channel seat has no AMQ mailbox and no Rex pane: the Hub's
-		// journal tells it, once, and the entry is heard when that event is
-		// kept. It reads the journal by its cursor, so it is told whether or
-		// not its process runs now.
+		// journal tells it, once. It reads the journal by its cursor, so the
+		// event is kept whether or not its process runs now; the entry is
+		// heard once the event is kept and the seat can hear it
+		// (channelHears). Until then the user is told.
 		if r.Seat == to.Seat && !r.SeatedAt.IsZero() {
 			return ringOutcome{Status: ringDelivered, ToSeat: to.Seat, Route: routeOwnerHeard}, nil
 		}
-		if err := e.noteSeatEvent(ctx, x.HubKey, x.Epic, store.Change{Event: eventSeatMessage, ToSeat: to.Seat, HubSeq: x.Seq,
-			NoteKey: seatMessageKey(to.Seat, x.Seq, x.DedupeKey)}); err != nil {
-			return ringOutcome{Status: ringWaiting, ToSeat: to.Seat, Route: routeLookupFailed}, err
+		if r.Seat != to.Seat {
+			if err := e.noteSeatEvent(ctx, x.HubKey, x.Epic, store.Change{Event: eventSeatMessage, ToSeat: to.Seat, HubSeq: x.Seq,
+				NoteKey: seatMessageKey(to.Seat, x.Seq, x.DedupeKey)}); err != nil {
+				return ringOutcome{Status: ringWaiting, ToSeat: to.Seat, Route: routeLookupFailed}, err
+			}
+			r.Seat, r.SeatedAt = to.Seat, time.Time{}
+			if err := e.Store.PutHubRing(r); err != nil {
+				return ringOutcome{}, err
+			}
 		}
-		r.Seat, r.SeatedAt = to.Seat, e.Now().UTC()
+		hears, err := e.channelHears(x.HubKey, to.Seat.ChannelID())
+		if err != nil {
+			return waiting, err
+		}
+		if !hears {
+			return ringOutcome{Status: ringWaiting, Route: routeNoLiveOwner, Unheard: true}, nil
+		}
+		r.SeatedAt = e.Now().UTC()
 		if err := e.Store.PutHubRing(r); err != nil {
 			return ringOutcome{}, err
 		}
@@ -316,10 +478,11 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 	}
 	if live {
 		// Whether the owner can be reached now: a Rex read that fails says
-		// nothing about the owner, so nobody-heard is not recorded for it.
+		// nothing about the owner, so the route proves no missing owner. But
+		// the owner is not rung, and the user is told that it may not know.
 		ok, rerr := e.reachable(ctx, owner)
 		if rerr != nil {
-			return ringOutcome{Status: ringWaiting, Route: routeLookupFailed}, rerr
+			return ringOutcome{Status: ringWaiting, Route: routeLookupFailed, Unheard: true, Untold: owner}, rerr
 		}
 		live = ok
 	}
@@ -360,16 +523,15 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 	opening, oerr := e.opensCoordinator(x)
 	if oerr != nil {
 		fmt.Fprintf(Diagnostics, "whether inbox entry %d opens a Coordinator: %v\n", x.Seq, oerr)
-		return ringOutcome{Status: ringWaiting, Route: routeLookupFailed}, oerr
+		return ringOutcome{Status: ringWaiting, Route: routeLookupFailed, Unheard: true}, oerr
 	}
 	if opening {
 		return ringOutcome{Status: ringWaiting, Opening: true, Shown: !r.ShownAt.IsZero(), Route: routeOpeningOwner}, nil
 	}
-	// Nobody owns it and nobody can now: the entry waits in the Hub's inbox
-	// and the intervention it raised escalates to the human queue. It is no
-	// longer shown on the desktop here: the desktop is one human endpoint
-	// among the seats, and the queue's delivery slot picks who is told.
-	return ringOutcome{Status: ringWaiting, Route: routeNoLiveOwner}, nil
+	// No agent can hear it: the entry waits in the Hub's inbox, the
+	// intervention it raised escalates to the human queue, and the user is
+	// told (tellUser).
+	return ringOutcome{Status: ringWaiting, Route: routeNoLiveOwner, Unheard: true}, nil
 }
 
 // heard is the send of r whose target heard it, or runs on and will.
@@ -890,6 +1052,11 @@ func (e Env) sweepEntry(ctx context.Context, hub core.HubKey, x store.HubInboxEn
 	if o.settled() && err == nil {
 		tracker.settle(x.DedupeKey)
 		return true
+	}
+	if o.LeftToEndpoint {
+		// The desktop's turn comes on its own time: a failed look at the owner
+		// does not put off the next one.
+		return false
 	}
 	tracker.recordFailure(x.DedupeKey, now)
 	return false

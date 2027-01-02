@@ -179,9 +179,11 @@ func TestAnEpicOfV1130EndsOnThisCorex(t *testing.T) {
 }
 
 // What the list of Epics shows while a lead that reported once only works: it
-// commits, has its work reviewed, and commits again.
+// commits, has its work reviewed, and commits again. The supervisor reads the
+// work and the list shows what it last read (app.ObserveEvery), so each step
+// waits until the list has counted it.
 func TestTheListOfEpicsFollowsTheWork(t *testing.T) {
-	a := newHubWorld(t, world{})
+	a := newHubWorld(t, world{observeEvery: "1s"})
 	a.open("p1", "cache")
 	lane := a.app + ".slots/slot-01" // the worktree corex leased for it
 	git := func(args ...string) {
@@ -194,7 +196,9 @@ func TestTheListOfEpicsFollowsTheWork(t *testing.T) {
 	// A commit's time is a whole second, and one in the second of the record
 	// before it is not known to come after it.
 	later := func() { time.Sleep(1100 * time.Millisecond) }
-	look := func(step, want string) {
+	// listed is what the list says: the lead's percent, then what corex saw,
+	// with how many commits, review requests, and answers it counted.
+	listed := func() string {
 		t.Helper()
 		items, _ := a.run("p1", 0, "epic", "list")["items"].([]any)
 		if len(items) != 1 {
@@ -207,6 +211,15 @@ func TestTheListOfEpicsFollowsTheWork(t *testing.T) {
 			for _, s := range o["slices"].([]any) {
 				got += " " + doc(s.(map[string]any)).str("stage")
 			}
+			got += fmt.Sprintf(" (%v, %v, %v)", e.at("observed.activity.commits"), e.at("observed.activity.review_requests"), e.at("observed.activity.review_answers"))
+		}
+		return got
+	}
+	look := func(step, want string) {
+		t.Helper()
+		got := listed()
+		for by := time.Now().Add(20 * time.Second); got != want && time.Now().Before(by); got = listed() {
+			time.Sleep(200 * time.Millisecond)
 		}
 		out, code := a.fromTerminal(`"$ADAPTER" epic list --text --hub '` + a.hub + `'`)
 		if code != 0 {
@@ -223,11 +236,11 @@ func TestTheListOfEpicsFollowsTheWork(t *testing.T) {
 	later()
 	git("checkout", "-q", "-b", "cache/s1-core")
 	git("commit", "-q", "--allow-empty", "-m", "The core model")
-	look("it commits on S1", "lead 0, corex 15 implementing queued")
+	look("it commits on S1", "lead 0, corex 15 implementing queued (1, 0, 0)")
 	a.run("cache", 0, "agent", "summon", "reviewer", "--grant", a.run("cache", 0, "epic", "grant").str("grant_path"), "--kind", "review_request", "--subject", "Review S1", "--body", "Please review cache/s1-core.")
 	const reviewer = "slot-012" // the second CLI started there
 	a.launched(reviewer)
-	look("it asks a reviewer to review S1", "lead 0, corex 38 review queued")
+	look("it asks a reviewer to review S1", "lead 0, corex 38 review queued (1, 1, 0)")
 	var asked string
 	a.until("the request to reach the reviewer", 30*time.Second, func() bool {
 		items, _ := a.run(reviewer, 0, "mail", "drain")["items"].([]any)
@@ -238,14 +251,20 @@ func TestTheListOfEpicsFollowsTheWork(t *testing.T) {
 	})
 	a.run(reviewer, 0, "mail", "reply", asked, "--kind", "status", "--notify", "passive", "--body", "Still reading.")
 	a.run(reviewer, 0, "mail", "reply", asked, "--kind", "review_response", "--body", "One finding.")
-	look("the reviewer answers", "lead 0, corex 38 review queued")
+	look("the reviewer answers", "lead 0, corex 38 review queued (1, 1, 1)")
 	later()
 	git("commit", "-q", "--allow-empty", "-m", "Fix the finding")
-	look("it commits the fix", "lead 0, corex 43 rework queued")
+	look("it commits the fix", "lead 0, corex 43 rework queued (2, 1, 1)")
 	git("checkout", "-q", "-b", "cache/s2-disk")
 	git("commit", "-q", "--allow-empty", "-m", "Write to the disk")
-	look("it commits on S2, stacked on S1", "lead 0, corex 58 rework implementing")
+	look("it commits on S2, stacked on S1", "lead 0, corex 58 rework implementing (3, 1, 1)")
 	later()
 	a.run("cache", 0, "epic", "progress", "S1=done", "S2=implementing", "--summary", "S1 is done.")
+	// What was seen before the record is not shown beside it, from the first read.
+	if got := listed(); got != "lead 65" {
+		t.Errorf("right after the lead reports again: %s, want lead 65", got)
+	}
 	look("the lead reports again", "lead 65")
+	time.Sleep(8 * time.Second) // the supervisor reads the work again
+	look("nothing has moved since", "lead 65")
 }

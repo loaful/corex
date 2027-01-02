@@ -61,10 +61,13 @@ var (
 	// HubSupervisor never gives up permanently on transient Rex outages.
 	supervisorBaseBackoff = 5 * time.Second
 	supervisorMaxBackoff  = 2 * time.Minute
-
-	// observeEvery spaces cached Observed progress refreshes per session.
-	observeEvery = 30 * time.Second
 )
+
+// ObserveEvery is how often at most a supervisor reads an Epic's observed
+// progress, a duration. It is set at build time only, as StandsStillAfter is.
+var ObserveEvery = "30s"
+
+var observeEvery = builtDuration(ObserveEvery)
 
 type attentionRingState struct {
 	attempts int
@@ -183,6 +186,9 @@ func (e Env) ringTracked(ctx context.Context, x store.HubInboxEntry, tracker *at
 	if o.settled() {
 		tracker.settle(x.DedupeKey)
 		return
+	}
+	if o.LeftToEndpoint {
+		return // the next look decides again (sweepEntry)
 	}
 	tracker.recordFailure(x.DedupeKey, now)
 }

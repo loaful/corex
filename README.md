@@ -792,7 +792,11 @@ messages (`operator`), and messages to its projects (`message`). corex keeps eac
 dedupe key, and rings the personal agent that owns the Epic (the one that opened it),
 once, while that agent lives. Otherwise the entry shows on your desktop once
 and waits in the inbox: when no owner lives, when the owner left with the
-ring unread, and when corex cannot tell whether a ring arrived. The owner
+ring unread, and when corex cannot tell whether a ring arrived. An endpoint of
+the Hub that you registered with `--human-surface` tells you in the desktop's
+place: the desktop stays silent when the endpoint reports the delivery
+accepted, and shows the entry when the endpoint is down, or has not begun or
+finished the delivery within 30 seconds. The owner
 is rung when it comes back. An entry nobody heard when its Epic closes shows
 once and rings nobody. With `COREX_NO_DESKTOP` set the notice stays owed. A guard denial, your
 own messages and stops, a settled amendment, a personal agent's own proposal, and an
@@ -947,13 +951,17 @@ for you. It checks every stored file against its digest first, and refuses
 to overwrite a file you changed since the last materialize unless
 `--replace`. The Epic stays open after a hand-back: a revision you ask for
 goes to the lead with `hub send` or `hub reply` and comes back as the next `seq`.
+Once the lead has such words, the hand-back before them no longer closes the Epic:
+`epic close` refuses it (exit 5, `hand_back_reworked`), with `--force` too, until the
+lead hands back again.
 
 `corex epic list` is the read-only cockpit of a Hub: its linked
 Epics (lifecycle, whether one is stopped, hand-back, goal path, narrative, Slice progress — `null` when
 unrecorded — and whether the session's watcher has written a view). `progress` is what the lead
 recorded. When the lead worked on and forgot to say so, `observed` stands beside it: what corex
 saw since in the commits on the Slices' branches and the mail with the reviewer, with the
-evidence for each Slice, and never one taken for approved or done. `--include-closed`
+evidence for each Slice, and never one taken for approved or done. corex looks every
+30 seconds, so the list may be that much behind. `--include-closed`
 with optional `--closed-within` (default `24h`, max `720h`) also appends
 archived projections of recently closed Epics of the Hub. `epic show <session>`
 opens one linked Epic (its view, or its lifecycle alone before the session's

@@ -121,7 +121,7 @@ func (e Env) RecordAttention(ctx context.Context, getenv func(string) string, re
 		return res, err
 	}
 	if kept != nil {
-		e.ringHub(ctx, *kept)
+		e.ringLeadsWord(ctx, *kept)
 	}
 	return res, nil
 }
