@@ -112,35 +112,51 @@ func TestTheOwnerHearsOnceOfAnEpicWhoseReviewerStopped(t *testing.T) {
 }
 
 // A reviewer whose stop hook reports an error is told to the owner once the mail
-// about it has reached the lead and the lead is at rest, with the thirty minutes that
-// corex ships with.
+// about it has started a turn of the lead and that turn has ended, with the thirty
+// minutes that corex ships with.
 func TestTheOwnerHearsAtOnceOfAReviewerWhoseTurnFailed(t *testing.T) {
 	w := newWorldWith(t, world{})
 	_, opened, box := owedAReview(t, w)
 	told := func() []string { return box("me", "stands still") }
-	hook := func(line string) {
+	hook := func(name, event, fields string) {
 		t.Helper()
-		if out, code := w.execIn(w.record("worker")["block_id"].(string), line); code != 0 {
+		line := fmt.Sprintf(`printf '{"session_id":"%s"%s}' | "$ADAPTER" hook %s --agent claude`, name, fields, event)
+		if out, code := w.execIn(w.record(name)["block_id"].(string), line); code != 0 {
 			t.Fatalf("%s: exit %d %s", line, code, out)
 		}
 	}
-	const prompt = `printf '{"session_id":"worker","prompt":"hello"}' | "$ADAPTER" hook user-prompt-submit --agent claude`
-	const fail = `printf '{"session_id":"worker","error":"server_error"}' | "$ADAPTER" hook stop-failure --agent claude`
-	hook(prompt)
-	hook(fail)
+	reads := func(name, what string) {
+		t.Helper()
+		if out, code := w.adapterIn(w.record(name)["block_id"].(string), "mail", "drain"); code != 0 || !strings.Contains(out, what) {
+			t.Fatalf("%s reads its mail: exit %d %s", name, code, out)
+		}
+	}
+	fails := func() {
+		t.Helper()
+		hook("worker", "user-prompt-submit", `,"prompt":"hello"`)
+		hook("worker", "stop-failure", `,"error":"server_error"`)
+	}
+	hook("lead", "user-prompt-submit", `,"prompt":"hello"`)
+	hook("lead", "stop", "")
+	reads("worker", "Review-S1")
+	fails()
+	w.until("the lead's mail about the error", 20*time.Second, func() bool { return len(box("lead", "turn_error")) > 0 })
+	time.Sleep(12 * time.Second) // two looks of the watcher
+	if got := told(); len(got) != 0 {
+		t.Fatalf("told before the lead's doorbell started a turn: %q", got)
+	}
+	hook("lead", "user-prompt-submit", `,"prompt":"the doorbell"`)
+	reads("lead", "turn_error")
+	hook("lead", "stop", "")
 	stopped := time.Now()
 	w.until("the owner to hear that the Epic stands still", 60*time.Second, func() bool { return len(told()) > 0 })
-	t.Logf("the owner heard it %s after the turn ended:\n%s", time.Since(stopped).Round(time.Second), told()[0])
+	t.Logf("the owner heard it %s after the lead's turn ended:\n%s", time.Since(stopped).Round(time.Second), told()[0])
 	for _, want := range []string{w.handleOf("worker") + " (reviewer) has owed " + opened.Lead.Handle + " (implementer) an answer since ", "Its last turn ended in an error at "} {
 		if !strings.Contains(told()[0], want) {
 			t.Errorf("it does not say %q", want)
 		}
 	}
-	if len(box("lead", "turn_error")) == 0 {
-		t.Error("the lead was not written to about the error")
-	}
-	hook(prompt)
-	hook(fail)
+	fails()
 	time.Sleep(15 * time.Second) // three looks of the watcher
 	if n := len(told()); n != 1 {
 		t.Errorf("told %d times after it stopped for the same, want once", n)
