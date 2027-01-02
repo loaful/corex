@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json/jsontext"
 	"errors"
 	"io/fs"
@@ -265,15 +266,17 @@ func (p Paths) projectKeeperWakePath(hub string) string {
 	return filepath.Join(p.Extensions(), "desks", hubDirHash(hub), "keeper-wake")
 }
 
-// WakeProjectKeeper has a keeper of hub that rests look at the records again
-// (ProjectKeeperWoken changes). It is worth nothing once that keeper is gone, so it
-// is not flushed.
-func (s Store) WakeProjectKeeper(hub string, at time.Time) error {
+// WakeProjectKeeper records that a keeper of hub waits for its place, and is what
+// ProjectKeeperWoken is until the next one does: a keeper that reads another value
+// than its own gives its place up. The caller holds LockNextProjectKeeper. It is
+// worth nothing once the keepers are gone, so it is not flushed.
+func (s Store) WakeProjectKeeper(hub string) (mine string, err error) {
 	path := s.P.projectKeeperWakePath(hub)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+		return "", err
 	}
-	return os.WriteFile(path, []byte(strconv.FormatInt(at.UnixNano(), 10)+" "+strconv.Itoa(os.Getpid())), 0o600)
+	mine = rand.Text()
+	return mine, os.WriteFile(path, []byte(mine), 0o600)
 }
 
 // ProjectKeeperWoken is the last WakeProjectKeeper of hub.

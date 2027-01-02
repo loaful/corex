@@ -1141,9 +1141,9 @@ func (e Env) startHubSweep(hub core.HubKey) {
 func (e Env) HubSweep(ctx context.Context, hub core.HubKey) error {
 	_ = e.Collect(ctx)
 	e.retryRefusedOpenings(ctx, hub.Dir())
-	if next, err := e.returnTasks(ctx, hub.Dir()); err != nil {
+	if waits, err := e.returnTasks(ctx, hub.Dir()); err != nil {
 		fmt.Fprintf(Diagnostics, "the tasks of %s: %v\n", hub.Dir(), err)
-	} else if !next.IsZero() {
+	} else if len(waits) > 0 {
 		e.startProjectKeeper(ctx, hub.Dir())
 	}
 	e.strandedRings(ctx, hub)

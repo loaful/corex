@@ -70,17 +70,18 @@ stay as they are.
 A task sent to such a project comes back to whoever sent it:
 
 - **As the Coordinator**, open an Epic for a task with `epic open … --for
-  hub:<seq>`; more than one may be for it, and opening one, or taking over the
-  Epic the task names (`hub take <session>`), stops the task's ten-minute clock. When
+  hub:<seq>`; more than one may be for it. When
   the last of them closes, corex answers the task with what the leads handed back,
   so do not repeat it. Until then `hub reply --kind progress` is a word on the way
-  (`on_the_way`). A task that needs no Epic is settled by `hub reply`, once: what
+  (`on_the_way`): it rings the sender, so say once that you took the task up, and not
+  each step. A task that needs no Epic is settled by `hub reply`, once: what
   comes after goes to its sender anew. While tasks are unanswered, an Epic that is
   for none of them says so with `--for none`; without either it is refused
   (`task_unnamed`, with the tasks).
 - **As the sender**, wait for the ring; it says `on_the_way` while the task is not
-  settled. After ten minutes with neither an answer nor an Epic you and the user are
-  told once: ask the user rather than send it again. When the user ends the
+  settled. When the task has neither an answer nor an Epic and nobody is at work on it
+  (the Coordinator has gone and no other comes, or its turn ended in an error), you and
+  the user are told: ask the user rather than send it again. When the user ends the
   appointment, a task with no Epic comes back undone, and for one under way you
   get the `hub take <session>` that makes its Epic yours.
 - **In the place of a sender that is gone**: `corex hub take --request <seq>` has
@@ -88,11 +89,9 @@ A task sent to such a project comes back to whoever sent it:
   only the user moves it (`--force --asked "<their words>"`).
 
 What a reply asks of the sender, `hub reply --kind`: `progress` is a word on the
-way, kept in the Hub's inbox, ringing nobody while the project has a Coordinator;
-`question` asks the sender something and rings it; `cannot` says the task cannot
-be done and `answer` settles it, and each rings it. Without `--kind` it is
-`progress` while an Epic is open for the task, else `answer`. Without a
-Coordinator, every reply rings its sender.
+way: the task is taken up and stays open; `question` asks the sender something;
+`cannot` says the task cannot be done and `answer` settles it. Each rings the sender. Without `--kind` it is
+`progress` while an Epic is open for the task, else `answer`.
 
 ## Epics of a project
 
@@ -127,8 +126,8 @@ corex hub reply <seq> --body "<answer>"
 
 Write to a project rather than to an agent: whoever holds it hears it, now or
 later. Use `--asked` only for words the user said, and `--informs` for a message
-that only informs: it asks for no answer, opens no Coordinator, starts no
-ten-minute clock, and is not listed as unanswered. Exit 0 says that the message is
+that only informs: it asks for no answer, opens no Coordinator, and is
+not listed as unanswered. Exit 0 says that the message is
 kept, so never send it twice. The
 result's `coordinator.status` is `none` for a project that has no Coordinator:
 then `project.holder` says who was rung, and `null` means the message waits, so

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
@@ -204,9 +205,74 @@ func TestAReplySettlesATaskWithNoEpic(t *testing.T) {
 	w.open(t, coord, EpicRequest{Name: "login"})
 }
 
-// A task with neither an answer nor an Epic is told once, to its sender and to
-// the desktop, by a keeper that stayed for it; nothing else is.
-func TestALateTaskIsToldOnce(t *testing.T) {
+// stops ends the turn of the agent in block as a harness reports it, outcome
+// "error" or "" for one that ended well, and waits for what that starts.
+func (w *keptProjects) stops(t *testing.T, block, outcome string) {
+	t.Helper()
+	a, ok, err := w.e.agentAt(block)
+	if err != nil || !ok || !a.Live() {
+		t.Fatalf("nobody in %s: %v %v", block, ok, err)
+	}
+	if _, err := asAgent(w.e, a.pid()).Hook(t.Context(), EventSettle, core.Pi, Location{Block: block}, HookInput{SessionID: a.Session(), AgentPID: a.pid(), Outcome: outcome}); err != nil {
+		t.Fatal(err)
+	}
+	w.procs.Wait()
+}
+
+// goesOn starts a turn of the agent in block.
+func (w *keptProjects) goesOn(t *testing.T, block string) {
+	t.Helper()
+	a, ok, err := w.e.agentAt(block)
+	if err != nil || !ok {
+		t.Fatalf("nobody in %s: %v %v", block, ok, err)
+	}
+	if _, err := asAgent(w.e, a.pid()).Hook(t.Context(), EventPrompt, core.Pi, Location{Block: block}, HookInput{SessionID: a.Session(), AgentPID: a.pid(), Prompt: "go on"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// reads has h read its mail.
+func (w *keptProjects) reads(t *testing.T, h core.Handle) {
+	t.Helper()
+	ids, err := amq.IDs(w.e.Paths.Root(), string(h), amq.BoxUnread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		from := filepath.Join(amq.Inbox(w.e.Paths.Root(), string(h)), id+".md")
+		to := filepath.Join(w.e.Paths.Root(), "agents", string(h), filepath.FromSlash(string(amq.BoxDrained)))
+		must(t, os.MkdirAll(to, 0o700))
+		must(t, os.Rename(from, filepath.Join(to, id+".md")))
+	}
+}
+
+// Time alone tells a sender nothing, whether the Coordinator said that it is on the
+// task or works on it in silence; its word on the way rings the sender as it comes.
+func TestNoClockTellsOfATask(t *testing.T) {
+	w, coord, asker := taskWorld(t)
+	now := clockWorld(t, w)
+	said, silent := w.task(t, asker, "fix the login"), w.task(t, asker, "fix the logout")
+	*now = now.Add(2*time.Minute + 33*time.Second)
+	word, err := w.replyKind(t, coord, said, "on it", store.ReplyProgress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ringOf(t, w.e, asker.Agent.Handle, word.Seq)
+	for range 3 {
+		tick(t, w, now, 11*time.Minute)
+	}
+	if _, words := w.words(t, said); len(words) != 1 || words[0].Seq != word.Seq {
+		t.Errorf("beside the Coordinator's own word the sender was told %+v", words)
+	}
+	if _, words := w.words(t, silent); len(words) != 0 {
+		t.Errorf("a task under work was told of: %+v", words)
+	}
+}
+
+// When the turn of the Coordinator ends in an error, the senders of the tasks that
+// wait for it hear so then, and the desktop: once, however often it goes on and stops
+// so again, and anew after it said that it is on the task. Nobody else hears.
+func TestATaskWhoseCoordinatorStoppedIsTold(t *testing.T) {
 	w, coord, asker := taskWorld(t)
 	carried := w.task(t, asker, "carried")
 	w.open(t, coord, EpicRequest{Name: "login", For: TaskRef{Seq: carried}})
@@ -215,32 +281,173 @@ func TestALateTaskIsToldOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	told := w.send(t, asker, ProjectSendRequest{Project: "alpha", Body: "only to know", Informs: true}).Seq
-	w.procs.Wait()
-	shown := len(w.shownNow())
-	w.e.timings.taskFor, w.e.timings.keeperEnds = 400*time.Millisecond, false
 	mine, users := w.task(t, asker, "forgotten"), w.send(t, w.user(), ProjectSendRequest{Project: "alpha", Body: "the user's"}).Seq
 	w.procs.Wait()
+	w.reads(t, coord.Agent.Handle)
+	w.goesOn(t, "block:a")
+	w.stops(t, "block:a", "")
+	if _, words := w.words(t, mine); len(words) != 0 {
+		t.Fatalf("a turn that ended well told of the task: %+v", words)
+	}
+	shown := len(w.shownNow())
 	for range 2 {
+		w.goesOn(t, "block:a")
+		w.stops(t, "block:a", "error")
 		_ = w.e.HubSweep(t.Context(), w.key())
 	}
-	w.settled(t, "late", 0, shown+2)
 	for seq, want := range map[int64]int{carried: 0, answered: 0, told: 0, mine: 1, users: 1} {
 		if _, words := w.words(t, seq); len(words) != want {
 			t.Errorf("hub:%d was told of %d times, want %d", seq, len(words), want)
 		}
 	}
+	var tasks int
+	for _, n := range w.shownNow()[shown:] {
+		if strings.Contains(n, "nobody is at work on it") {
+			tasks++
+		}
+	}
+	if tasks != 2 {
+		t.Errorf("the desktop showed %d of the two tasks: %q", tasks, w.shownNow()[shown:])
+	}
 	_, words := w.words(t, mine)
-	if m := ringOf(t, w.e, asker.Agent.Handle, words[0].Seq); !strings.Contains(m, "forgotten") || !strings.Contains(m, string(coord.Agent.Handle)) {
+	if m := ringOf(t, w.e, asker.Agent.Handle, words[0].Seq); !strings.Contains(m, "forgotten") || !strings.Contains(m, "the last turn of "+string(coord.Agent.Handle)) || !strings.Contains(m, "ended in an error at ") {
 		t.Errorf("the sender is told:\n%s", m)
 	}
 	if got := w.unanswered(t, "alpha"); !slices.Contains(got, mine) || !slices.Contains(got, users) {
-		t.Errorf("a late task is off the list: %v", got)
+		t.Errorf("a task told of is off the list: %v", got)
+	}
+
+	w.goesOn(t, "block:a")
+	if _, err := w.replyKind(t, coord, mine, "on it", store.ReplyProgress); err != nil {
+		t.Fatal(err)
+	}
+	w.stops(t, "block:a", "error")
+	if _, words := w.words(t, mine); len(words) != 3 {
+		t.Errorf("after its word the Coordinator stopped, and the sender has %d words, want that one and two of corex's", len(words))
+	}
+	if _, err := w.replyKind(t, w.user(), mine, "it waits for the key", store.ReplyProgress); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.e.HubSweep(t.Context(), w.key())
+	w.procs.Wait()
+	if _, words := w.words(t, mine); len(words) != 4 {
+		t.Errorf("the user said something about a task told of, and the sender has %d words, want that one more", len(words))
 	}
 }
 
-// A click on the notice of a late task leads to the Coordinator that has not
-// taken it up, whether its sender hears of it, is the user, or has left.
-func TestTheNoticeOfALateTaskLeadsToItsCoordinator(t *testing.T) {
+// A Coordinator that stopped with a doorbell on its way goes on by itself: nobody is
+// told. One that was told of its mail and stopped again is not rung for it any more.
+func TestADoorbellOnItsWayIsNoEndOfATask(t *testing.T) {
+	w, coord, asker := taskWorld(t)
+	seq := w.task(t, asker, "fix the login")
+	w.procs.Wait()
+	w.reads(t, coord.Agent.Handle)
+	w.goesOn(t, "block:a")
+	if err := amq.Send(t.Context(), w.e.AMQ, w.e.Paths.Root(), string(asker.Agent.Handle), string(coord.Agent.Handle), "more", "and this"); err != nil {
+		t.Fatal(err)
+	}
+	w.stops(t, "block:a", "error")
+	if _, words := w.words(t, seq); len(words) != 0 {
+		t.Fatalf("with a doorbell on its way the sender was told: %+v", words)
+	}
+	ids, err := amq.Unread(w.e.Paths.Root(), string(coord.Agent.Handle))
+	if err != nil || len(ids) == 0 {
+		t.Fatalf("the Coordinator's mail: %v %v", ids, err)
+	}
+	must(t, w.e.Store.SetAnnounced(coord.Agent.Handle, ids, w.e.Now()))
+	_ = w.e.HubSweep(t.Context(), w.key())
+	w.procs.Wait()
+	if _, words := w.words(t, seq); len(words) != 0 {
+		t.Fatalf("the doorbell was typed and its turn not recorded yet, and the sender was told: %+v", words)
+	}
+	w.goesOn(t, "block:a")
+	w.stops(t, "block:a", "error")
+	if _, words := w.words(t, seq); len(words) != 1 {
+		t.Errorf("the doorbell rang, the turn ended in an error, and the sender has %d words, want 1", len(words))
+	}
+}
+
+// A Coordinator that read a task and is gone took it up no more: its sender hears so
+// once. A task that it left unread opens the next one, and is told of only when that
+// one cannot be opened, with the reason.
+func TestATaskWhoseCoordinatorIsGoneIsTold(t *testing.T) {
+	w, coord, asker := taskWorld(t)
+	read := w.task(t, asker, "read")
+	w.procs.Wait()
+	w.reads(t, coord.Agent.Handle)
+	w.leave(t)
+	for range 2 {
+		_ = w.e.HubSweep(t.Context(), w.key())
+		w.procs.Wait()
+	}
+	_, words := w.words(t, read)
+	if len(words) != 1 || !strings.Contains(words[0].Body, "the Coordinator of alpha is gone") {
+		t.Fatalf("the sender was told %+v", words)
+	}
+	ringOf(t, w.e, asker.Agent.Handle, words[0].Seq)
+
+	unread := w.task(t, asker, "opens the next one")
+	w.procs.Wait()
+	if a := w.holder(t, "alpha"); !a.Live() {
+		t.Fatal("no Coordinator was opened for the next task")
+	}
+	if _, words := w.words(t, unread); len(words) != 0 {
+		t.Errorf("a task that opened a Coordinator was told of: %+v", words)
+	}
+
+	w.leave(t)
+	w.start = func(launch) {} // its agent never comes
+	w.e.timings.openingFor = 50 * time.Millisecond
+	failed := w.task(t, asker, "nobody comes")
+	w.procs.Wait()
+	if _, words := w.words(t, failed); len(words) != 1 || !strings.Contains(words[0].Body, "Its Coordinator could not be opened: ") {
+		t.Errorf("the sender of a task nobody was opened for was told %+v", words)
+	}
+}
+
+// A Coordinator that is killed runs no hook, and with no Epic open no other process
+// of corex runs: the keeper that rests sees its process end.
+func TestAKeeperThatRestsSeesItsCoordinatorKilled(t *testing.T) {
+	w, coord, asker := taskWorld(t)
+	w.e.timings.keeperEnds = false
+	seq := w.task(t, asker, "read")
+	w.reads(t, coord.Agent.Handle)
+	if _, words := w.words(t, seq); len(words) != 0 {
+		t.Fatalf("while the Coordinator runs the sender was told: %+v", words)
+	}
+	killAgent(t, recordOf(t, w.e, coord.Agent.Handle).pid())
+	w.procs.Wait() // the keeper ends once there is nobody to watch
+	if _, words := w.words(t, seq); len(words) != 1 || !strings.HasPrefix(words[0].DedupeKey, leftKey) {
+		t.Errorf("the Coordinator was killed, and the sender was told %+v", words)
+	}
+	if recordOf(t, w.e, coord.Agent.Handle).Live() {
+		t.Error("the killed Coordinator was not collected")
+	}
+}
+
+// A harness gives its lease up and takes it again in one process, as Claude Code does
+// when its conversation is cleared. The keeper that watches it says nothing.
+func TestAKeeperThatRestsWatchesTheProcessAndNotTheLease(t *testing.T) {
+	w, coord, _ := taskWorld(t)
+	rec := recordOf(t, w.e, coord.Agent.Handle)
+	watched := waitFor(rec)
+	leaveProject(t, w.e, "block:a")
+	if w.e.over(watched) {
+		t.Error("the lease ended, and the process that runs on counts as gone")
+	}
+	startHook(t, w.e, w.term, "block:a", "s1-cleared")
+	if w.e.over(watched) {
+		t.Error("the process that took its lease again counts as gone")
+	}
+	killAgent(t, rec.pid())
+	if !w.e.over(watched) {
+		t.Error("the process is gone, and is watched on")
+	}
+}
+
+// A click on the notice that a Coordinator stopped leads to it, whether the sender of
+// the task hears of it, is the user, or has left.
+func TestTheNoticeOfAStoppedCoordinatorLeadsToIt(t *testing.T) {
 	for _, sender := range []string{"an agent that hears", "an agent that left", "the user"} {
 		t.Run(sender, func(t *testing.T) {
 			w, coord, asker := taskWorld(t)
@@ -249,21 +456,22 @@ func TestTheNoticeOfALateTaskLeadsToItsCoordinator(t *testing.T) {
 			w.e.Notify = func(pane Location, _, text string) error {
 				mu.Lock()
 				defer mu.Unlock()
-				if strings.Contains(text, "has had neither an answer nor an Epic") {
+				if strings.Contains(text, "nobody is at work on it") {
 					panes = append(panes, pane.Block)
 				}
 				return nil
 			}
-			w.e.timings.taskFor, w.e.timings.keeperEnds = 400*time.Millisecond, false
 			from := asker
 			if sender == "the user" {
 				from = w.user()
 			}
 			w.task(t, from, "forgotten")
+			w.procs.Wait()
+			w.reads(t, coord.Agent.Handle)
 			if sender == "an agent that left" {
 				leaveProject(t, w.e, "block:b")
 			}
-			w.procs.Wait()
+			w.stops(t, "block:a", "error")
 			_ = w.e.HubSweep(t.Context(), w.key())
 			w.procs.Wait()
 			mu.Lock()
@@ -277,10 +485,10 @@ func TestTheNoticeOfALateTaskLeadsToItsCoordinator(t *testing.T) {
 
 // The notice comes also when its pane cannot be found out, here for a lease
 // with no identity that has nothing to do with it; the click leads nowhere.
-func TestTheNoticeOfALateTaskComesWithoutItsPane(t *testing.T) {
+func TestTheNoticeOfAStoppedCoordinatorComesWithoutItsPane(t *testing.T) {
 	w, _, _ := taskWorld(t)
 	x, _, err := w.e.Store.AppendHubInbox(t.Context(), w.hub, store.HubInboxEntry{HubKey: w.key(), Kind: store.InboxMessage, FromProject: "alpha",
-		By: core.UserHandle, InReplyTo: 1, Body: "late", DedupeKey: lateKey + "one"}, w.e.Now())
+		By: adapterHandle, InReplyTo: 1, Body: "stopped", DedupeKey: stoppedKey + "1:0"}, w.e.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,29 +508,105 @@ func TestTheNoticeOfALateTaskComesWithoutItsPane(t *testing.T) {
 	}
 }
 
-// A keeper that waits for a task's time opens the Coordinator for what comes
-// meanwhile, and ends when its records are gone.
-func TestAKeeperThatRestsLooksAgain(t *testing.T) {
-	w, _, asker := taskWorld(t)
-	w.e.timings.taskFor, w.e.timings.keeperEnds = time.Hour, false
+// A keeper that rests gives its place to one that is started meanwhile, which opens
+// the Coordinator for what came, and ends when its records are gone.
+func TestAKeeperThatRestsGivesItsPlace(t *testing.T) {
+	w, coord, asker := taskWorld(t)
+	w.e.timings.keeperEnds = false
 	w.task(t, asker, "one")
+	w.e.timings.keeperEnds = true // the ones from here on
 	leaveProject(t, w.e, "block:a")
 	w.send(t, asker, ProjectSendRequest{Project: "alpha", Body: "two"})
 	if a := w.holder(t, "alpha"); !a.Live() || a.Role != core.CoordinatorRole {
 		t.Errorf("while a keeper rests nobody came: %+v", a)
 	}
-	if err := w.e.Store.WakeProjectKeeper("/gone", w.e.Now()); err != nil {
+	w.procs.Wait()
+	waits := []taskWait{{handle: coord.Agent.Handle, server: fakeServer, incarnation: store.Incarnation{PID: os.Getpid()}}}
+	if _, err := w.e.Store.WakeProjectKeeper("/gone"); err != nil {
 		t.Fatal(err)
 	}
-	woken, err := w.e.Store.ProjectKeeperWoken("/gone")
-	if err != nil || !w.e.rest(t.Context(), "/gone", "", w.e.Now().Add(time.Hour)) {
-		t.Errorf("woken, it rests on: %v", err)
+	if w.e.rest(t.Context(), "/gone", "", waits) {
+		t.Error("another keeper waits, and it goes on")
 	}
-	if !w.e.rest(t.Context(), "/gone", woken, w.e.Now().Add(-time.Second)) {
-		t.Error("its time came, and it gives up")
-	}
-	if w.e.rest(t.Context(), "/never", woken, w.e.Now().Add(time.Hour)) {
+	if w.e.rest(t.Context(), "/never", "", waits) {
 		t.Error("it rests on with no records")
+	}
+}
+
+// A keeper that is started while another opens a Coordinator, as the sweep of that one's
+// own start does, takes the place of the first once that rests: neither stays for the
+// other.
+func TestAKeeperStartedDuringAnOpeningTakesItsPlace(t *testing.T) {
+	w := newKeptProjects(t)
+	openAt(t, w.e, w.term, "block:b", "s2", w.hub)
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
+	asker := w.at(t, "block:b")
+	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
+	w.leave(t)
+	w.e.timings.keeperEnds = false
+	second := w.e
+	second.timings.keeperEnds = true
+	w.start = func(l launch) {
+		w.procs.Go(func() {
+			if err := second.KeepProjects(t.Context(), w.hub); err != nil {
+				t.Errorf("the second keeper: %v", err)
+			}
+		})
+		for waits := false; !waits; time.Sleep(time.Millisecond) {
+			free, err := w.e.Store.LockNextProjectKeeper(w.hub)
+			if waits = err != nil; !waits {
+				free()
+			}
+		}
+		w.adopt(t, l)
+	}
+	w.task(t, asker, "one")
+	ended := make(chan struct{})
+	go func() { w.procs.Wait(); close(ended) }()
+	select {
+	case <-ended:
+	case <-time.After(20 * time.Second):
+		_ = os.RemoveAll(w.e.Paths.Extensions()) // no records, so no keeper
+		t.Fatal("both keepers go on")
+	}
+	if a := w.holder(t, "alpha"); !a.Live() || a.Role != core.CoordinatorRole {
+		t.Errorf("nobody was opened: %+v", a)
+	}
+}
+
+// A keeper of an earlier corex leaves its word even when another waits already, and
+// ends. The one that waited keeps its place all the same.
+func TestAKeeperDoesNotGiveWayToOneThatEnded(t *testing.T) {
+	w := newKeptProjects(t)
+	release, err := w.e.Store.LockProjectKeeper(t.Context(), w.hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type place struct {
+		unlock func()
+		mine   string
+		err    error
+	}
+	got := make(chan place)
+	go func() {
+		unlock, mine, err := w.e.becomeKeeper(t.Context(), w.hub)
+		got <- place{unlock, mine, err}
+	}()
+	before := ""
+	for ; before == ""; time.Sleep(time.Millisecond) {
+		before, _ = w.e.Store.ProjectKeeperWoken(w.hub)
+	}
+	if _, err := w.e.Store.WakeProjectKeeper(w.hub); err != nil { // as the earlier corex does
+		t.Fatal(err)
+	}
+	release()
+	p := <-got
+	if p.err != nil {
+		t.Fatal(p.err)
+	}
+	defer p.unlock()
+	if now, err := w.e.Store.ProjectKeeperWoken(w.hub); err != nil || now != p.mine {
+		t.Errorf("the keeper's word is %q (%v), not its own %q: it gives its place up", now, err, p.mine)
 	}
 }
 
@@ -487,7 +771,7 @@ func TestTheHolderSeesTheUsersWords(t *testing.T) {
 // With nobody appointed no Epic is for a task, and no process waits for one.
 func TestWithNobodyAppointedNoTaskIsKept(t *testing.T) {
 	w := newKeptProjects(t)
-	w.e.timings.taskFor, w.e.timings.keeperEnds = time.Millisecond, false
+	w.e.timings.keeperEnds = false
 	openAt(t, w.e, w.term, "block:b", "s2", w.hub)
 	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
 	asker, holder := w.at(t, "block:b"), w.at(t, "block:a")

@@ -29,7 +29,7 @@ func TestAStaleAnnouncementLeavesNoLedgerForTheNextHolder(t *testing.T) {
 	if err := e.Store.ForgetIdentity("codex-05"); err != nil {
 		t.Fatal(err)
 	}
-	e.markAnnounced(ctx, e.Paths.Root(), stale, []string{"m1"})
+	e.markAnnounced(ctx, e.Paths.Root(), stale, []string{"m1"}, e.Now())
 	if left := occupantFiles(t, e, "codex-05"); len(left) != 0 {
 		t.Fatalf("a stale announcement outlived the forget: %v", left)
 	}
@@ -69,7 +69,7 @@ func TestNoOccupantWriterOutlivesAForget(t *testing.T) {
 		e.syncTitle(ctx, core.Claude, EventSessionStart, stale, "s-old")
 		e.askTask(ctx, core.Claude, EventPrompt, stale, "s-old")
 		e.checkableSent(ctx, stale)
-		e.markAnnounced(ctx, e.Paths.Root(), stale, []string{"m1"})
+		e.markAnnounced(ctx, e.Paths.Root(), stale, []string{"m1"}, e.Now())
 		if err := e.noteWindow(ctx, stale, "an old note"); err != nil {
 			t.Fatal(err)
 		}

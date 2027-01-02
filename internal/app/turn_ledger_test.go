@@ -381,9 +381,10 @@ func TestTurnLedgerHookFiltersContinuingAndIncarnation(t *testing.T) {
 			t.Fatalf("continuing Stop must keep Phase=working Seq=1: got %+v ok=%v err=%v", tr, ok, err)
 		}
 
-		// Subsequent Stop without new mail settles to idle keeping Seq=1.
+		// The Stop of the turn that hook continued says so, and settles to idle
+		// keeping Seq=1.
 		*now = now.Add(time.Second)
-		r, err = e.Hook(context.Background(), EventStop, core.Agy, loc, HookInput{ConversationID: "conv-42", TerminationReason: "NO_TOOL_CALL"})
+		r, err = e.Hook(context.Background(), EventStop, core.Agy, loc, HookInput{ConversationID: "conv-42", TerminationReason: "NO_TOOL_CALL", ContinuationActive: true})
 		if err != nil || r.Notice != "" {
 			t.Fatalf("expected quiet Stop, got r=%+v err=%v", r, err)
 		}
@@ -869,4 +870,50 @@ func TestTurnLedgerHookFiltersContinuingAndIncarnation(t *testing.T) {
 			t.Fatalf("PaneTitle delayed in ancestry lookup overwrote newer turn: %+v ok=%v err=%v", after, ok, err)
 		}
 	})
+}
+
+// A doorbell counts as told from when it is typed: it is on its way until the turn it
+// starts is recorded, and no more once that turn has ended, also when it ended before
+// the doorbell was confirmed, as one that fails at once does.
+func TestADoorbellIsOnItsWayUntilItsTurnRuns(t *testing.T) {
+	loc := Location{Server: "unix:///fake.sock", Block: "block:agy"}
+	for name, runs := range map[string]bool{"its turn failed at once": true, "no turn of it is recorded yet": false} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			e, ft, rec, _, now := frozenAgyWorld(t, true)
+			if _, err := e.Hook(ctx, EventPreInvocation, core.Agy, loc, HookInput{ConversationID: "conv-42"}); err != nil {
+				t.Fatal(err)
+			}
+			idle := func() {
+				*now = now.Add(time.Second)
+				if err := e.Store.UpdateTurn(ctx, "agy-42", func(prev store.TurnRecord, _ bool) (store.TurnRecord, bool) {
+					prev.Phase, prev.At = core.TurnIdle, *now
+					return prev, true
+				}); err != nil {
+					t.Error(err)
+				}
+			}
+			idle()
+			if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
+				t.Fatal(err)
+			}
+			*now = now.Add(time.Second)
+			ft.onWrite = func(_, _ string) {
+				if runs {
+					*now = now.Add(time.Second)
+					if _, err := e.Hook(ctx, EventPreInvocation, core.Agy, loc, HookInput{ConversationID: "conv-42"}); err != nil {
+						t.Error(err)
+					}
+					idle()
+				}
+				*now = now.Add(time.Second)
+			}
+			if o := e.Inject(ctx, InjectRequest{Handle: "agy-42", Root: e.Paths.Root()}); o.Progress != core.Accepted {
+				t.Fatalf("the doorbell: %+v", o)
+			}
+			if coming, err := e.doorbellComing(rec); err != nil || coming == runs {
+				t.Errorf("on its way: %v (%v), want %v", coming, err, !runs)
+			}
+		})
+	}
 }

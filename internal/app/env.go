@@ -183,8 +183,7 @@ type appTimings struct {
 	awaitEpicMax     time.Duration
 	baseFetchTimeout time.Duration
 	openingFor       time.Duration
-	taskFor          time.Duration
-	// keeperEnds: a keeper with nothing left but a task that may be late ends.
+	// keeperEnds: a keeper with nothing left but a Coordinator to watch ends.
 	keeperEnds   bool
 	dialogStands time.Duration
 }
@@ -295,6 +294,8 @@ type HookInput struct {
 	// InvocationNum is Antigravity's per-turn model call counter (restarts at 0
 	// at each turn's first PreInvocation). Pointer distinguishes omitted from 0.
 	InvocationNum *int `json:"invocationNum"`
+	// ContinuationActive is Antigravity's StopHookActive (normalize).
+	ContinuationActive bool `json:"continuationActive"`
 	// LastUserInput is Antigravity's Prompt (normalize).
 	LastUserInput string `json:"lastUserInput"`
 	// HasUI is reported by Pi's extension (Boolean(ctx.hasUI)): headless

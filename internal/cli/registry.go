@@ -197,12 +197,18 @@ func (r *Registry) Finish() error {
 
 func isReservedFlag(name string) bool { return name == "yes" || isGlobal("--"+name) }
 
-// Find is the command whose path is words.
+// Find is the command that words name: the one whose path they are, or, when
+// they end in "ls" and no path is theirs, the one that ends in "list" there.
+// Every command that lists answers to both words; "list" is the one it goes by
+// in help, the schema, and its output.
 func (r *Registry) Find(words ...string) *Command {
 	for _, c := range r.Commands {
 		if slices.Equal(c.Path, words) {
 			return c
 		}
+	}
+	if n := len(words); n > 0 && words[n-1] == "ls" {
+		return r.Find(append(slices.Clone(words[:n-1]), "list")...)
 	}
 	return nil
 }

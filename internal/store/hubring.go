@@ -95,8 +95,9 @@ const (
 	RingOwnProposal  = "own_proposal"
 	RingEpicClosed   = "epic_closed"
 	RingClientDriven = "client_driven"
-	// RingProgress: a word on the way, which rings nobody while the project the
-	// task was sent to has a Coordinator to look after it.
+	// RingProgress: an answer to a message that only informs, while the project it
+	// was sent to has a Coordinator. An earlier corex kept a word on the way to a
+	// task's sender so too, and those stay silent.
 	RingProgress = "progress"
 )
 

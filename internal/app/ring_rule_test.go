@@ -79,7 +79,7 @@ func TestAReportOfACoordinatedProjectRingsItsCoordinator(t *testing.T) {
 	if got := hubRings(t, w.e, opener.Handle); got != 0 {
 		t.Errorf("the agent that opened the Epic was rung %d times while the Coordinator holds the project", got)
 	}
-	if _, notice := startHook(t, w.e, w.term, "block:a", "s1"); !strings.Contains(notice, "A task's sender hears the result, a question, or that it cannot be done, and not your word on the way.") {
+	if _, notice := startHook(t, w.e, w.term, "block:a", "s1"); !strings.Contains(notice, "A task's sender waits for you and is rung by each reply") {
 		t.Errorf("the Coordinator's start notice does not state who is rung:\n%s", notice)
 	}
 }
@@ -106,10 +106,9 @@ func TestAReportOfAPausedProjectsCoordinatorRingsItsOpener(t *testing.T) {
 	ringOf(t, w.e, opener.Handle, lastHandBack(t, w.e, w.hub, epic.SessionID))
 }
 
-// A Coordinator's word on the way is kept and can be read, and rings nobody
-// while the project it was sent to has a Coordinator. The sender is rung by the
-// result the Epic's close leaves.
-func TestAWordOnTheWayRingsNobodyWhileACoordinatorLooksAfter(t *testing.T) {
+// A Coordinator's word on the way rings the sender, who waits for it, and so does
+// the result the Epic's close leaves.
+func TestAWordOnTheWayRingsTheSender(t *testing.T) {
 	w, coord, asker := taskWorld(t)
 	seq := w.task(t, asker, "fix the login")
 	epic := w.open(t, coord, EpicRequest{Name: "login", For: TaskRef{Seq: seq}})
@@ -117,9 +116,7 @@ func TestAWordOnTheWayRingsNobodyWhileACoordinatorLooksAfter(t *testing.T) {
 	if err != nil || !said.OnTheWay {
 		t.Fatalf("the word on the way: %+v %v", said, err)
 	}
-	if got := hubRings(t, w.e, asker.Agent.Handle); got != 0 {
-		t.Errorf("a word on the way rang the sender %d times while the Coordinator holds the project", got)
-	}
+	ringOf(t, w.e, asker.Agent.Handle, said.Seq)
 	x, ok, err := w.e.Store.HubInboxBySeq(w.hub, said.Seq)
 	if err != nil || !ok || x.Body != "on it" || !x.OnTheWay {
 		t.Errorf("the word is kept and readable: %+v %v %v", x, ok, err)
@@ -157,8 +154,7 @@ func (w *keptProjects) replyKind(t *testing.T, op Operator, seq int64, body, kin
 // What a reply asks of a task's sender decides whether it rings: a question
 // rings it and leaves the task open, a word that it cannot be done rings it and
 // settles the task, and an answer settles it and rings it. A word on the way
-// asks nothing, and the sender is not rung while a Coordinator holds the
-// project.
+// rings it too, and leaves the task open.
 func TestWhatAReplyAsksOfItsSenderDecidesWhoIsRung(t *testing.T) {
 	w, coord, asker := taskWorld(t)
 	seq := w.task(t, asker, "fix the login")
@@ -193,8 +189,7 @@ func TestWhatAReplyAsksOfItsSenderDecidesWhoIsRung(t *testing.T) {
 		t.Errorf("a task that cannot be done stays unanswered: %v", got)
 	}
 
-	// A progress word to a task with no Epic stays open, and is quiet while the
-	// Coordinator holds the project.
+	// A task with no Epic stays open after a word on the way.
 	noted := w2.task(t, asker2, "note the release")
 	p, err := w2.replyKind(t, coord2, noted, "noted", store.ReplyProgress)
 	if err != nil || !p.OnTheWay || p.Reply != store.ReplyProgress {
@@ -203,8 +198,9 @@ func TestWhatAReplyAsksOfItsSenderDecidesWhoIsRung(t *testing.T) {
 	if got := w2.unanswered(t, "alpha"); !slices.Equal(got, []int64{noted}) {
 		t.Errorf("a word on the way settled the task? unanswered: %v", got)
 	}
-	if got := hubRings(t, w2.e, asker2.Agent.Handle); got != 1 {
-		t.Errorf("the sender was rung %d times, want once, for the cannot alone", got)
+	ringOf(t, w2.e, asker2.Agent.Handle, p.Seq)
+	if got := hubRings(t, w2.e, asker2.Agent.Handle); got != 2 {
+		t.Errorf("the sender was rung %d times, want twice: for the cannot and the word on the way", got)
 	}
 }
 
@@ -408,9 +404,9 @@ func TestAReportKeptBeforeTheAppointmentIsTheOpenersWhenTheHolderLeaves(t *testi
 	ringOf(t, w.e, opener.Handle, seq)
 }
 
-// Closing an Epic that a task names keeps the clock stopped: the take it counted
-// is not undone when the Epic closes.
-func TestAClosedEpicTheTaskNamedKeepsTheClockStopped(t *testing.T) {
+// An Epic that a task names and that was taken up carried it, also once it is closed:
+// the sender is not told that nobody is at work on the task.
+func TestAClosedEpicTheTaskNamedCarriedIt(t *testing.T) {
 	w, coord, asker := taskWorld(t)
 	now := clockWorld(t, w)
 	epic := w.open(t, coord, EpicRequest{Name: "login", For: TaskRef{None: true}})
@@ -419,9 +415,12 @@ func TestAClosedEpicTheTaskNamedKeepsTheClockStopped(t *testing.T) {
 	if _, err := takeAs(t, w.e, coord.Agent.Handle, TakeRequest{Session: epic.SessionID}); err != nil {
 		t.Fatalf("hub take: %v", err)
 	}
-	tick(t, w, now, 11*time.Minute)
+	w.reads(t, coord.Agent.Handle)
+	*now = (*now).Add(time.Second)
+	w.stops(t, "block:a", "error")
+	tick(t, w, now, time.Second)
 	if _, words := w.words(t, seq); len(words) != 0 {
-		t.Fatalf("the task was told late while the Epic it names was open: %d", len(words))
+		t.Fatalf("the task was told of while the Epic it names was open: %d", len(words))
 	}
 	w.report(t, epic, "PR #1\n")
 	if _, err := w.e.CloseEpicFor(t.Context(), coord, CloseRequest{Session: epic.SessionID, Asked: "close it", Force: true}); err != nil {
@@ -429,7 +428,7 @@ func TestAClosedEpicTheTaskNamedKeepsTheClockStopped(t *testing.T) {
 	}
 	tick(t, w, now, time.Minute)
 	if _, words := w.words(t, seq); len(words) != 0 {
-		t.Errorf("closing the Epic the task named revived the clock: %d words", len(words))
+		t.Errorf("once the Epic the task named closed, the task was told of: %d words", len(words))
 	}
 }
 
@@ -506,9 +505,9 @@ func TestAReplyKindIsCheckedUnderTheAppendLock(t *testing.T) {
 	}
 }
 
-// A task keeps its clock stopped when the Epic it names is taken out of the
-// project by the user's word ("--force --asked"); another task's clock runs.
-func TestATaskKeepsItsClockWhenItsNamedEpicIsTakenOutOfTheProject(t *testing.T) {
+// An Epic that a task names carries it on when it is taken out of the project by the
+// user's word ("--force --asked"); another task still waits for the Coordinator.
+func TestANamedEpicTakenOutOfTheProjectCarriesItsTask(t *testing.T) {
 	w, coord, asker := taskWorld(t)
 	now := clockWorld(t, w)
 	epic := w.open(t, coord, EpicRequest{Name: "login", For: TaskRef{None: true}})
@@ -521,18 +520,21 @@ func TestATaskKeepsItsClockWhenItsNamedEpicIsTakenOutOfTheProject(t *testing.T) 
 	if o := w.owner(t, epic.SessionID); !o.Project.IsZero() {
 		t.Fatalf("the Epic is still the project's: %+v", o)
 	}
-	tick(t, w, now, 11*time.Minute)
+	w.reads(t, coord.Agent.Handle)
+	*now = (*now).Add(time.Second)
+	w.stops(t, "block:a", "error")
+	tick(t, w, now, time.Second)
 	if _, words := w.words(t, named); len(words) != 0 {
-		t.Errorf("the task naming the Epic was told late: %d", len(words))
+		t.Errorf("the task naming the Epic was told of: %d", len(words))
 	}
 	if _, words := w.words(t, other); len(words) != 1 {
-		t.Errorf("the task not naming it was told %d times, want once late", len(words))
+		t.Errorf("the task not naming it was told of %d times, want once", len(words))
 	}
 }
 
-// A task of the project a personal Epic is taken into stops its clock too: the
-// take names the project it came to with its time.
-func TestATaskOfTheProjectAPersonalEpicIsTakenIntoStopsItsClock(t *testing.T) {
+// A personal Epic that is taken into a project carries the task that names it too:
+// the take names the project it came to with its time.
+func TestANamedEpicTakenIntoTheProjectCarriesItsTask(t *testing.T) {
 	w, coord, asker := taskWorld(t)
 	now := clockWorld(t, w)
 	epic := w.open(t, asker, EpicRequest{Name: "mine"})
@@ -545,11 +547,14 @@ func TestATaskOfTheProjectAPersonalEpicIsTakenIntoStopsItsClock(t *testing.T) {
 	if o := w.owner(t, epic.SessionID); o.Project.Name != "alpha" {
 		t.Fatalf("the Epic is not alpha's: %+v", o)
 	}
-	tick(t, w, now, 11*time.Minute)
+	w.reads(t, coord.Agent.Handle)
+	*now = (*now).Add(time.Second)
+	w.stops(t, "block:a", "error")
+	tick(t, w, now, time.Second)
 	if _, words := w.words(t, named); len(words) != 0 {
-		t.Errorf("the task naming the Epic taken into the project was told late: %d", len(words))
+		t.Errorf("the task naming the Epic taken into the project was told of: %d", len(words))
 	}
 	if _, words := w.words(t, other); len(words) != 1 {
-		t.Errorf("the task not naming it was told %d times, want once late", len(words))
+		t.Errorf("the task not naming it was told of %d times, want once", len(words))
 	}
 }

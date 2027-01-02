@@ -64,7 +64,7 @@ func TestAProjectWithNoCoordinatorIsAsInAnOlderCorex(t *testing.T) {
 // there opens no Epic there, and an agent opened anew is as before.
 func TestGoingBackToAnOlderCorex(t *testing.T) {
 	source := olderCorex(t)
-	a := newHubWorld(t, world{taskWaitsFor: "10m"}) // an adapter of its own
+	a := newHubWorld(t, world{})
 	a.pane(a.folder("alpha"), "one", "two")
 	a.run("p1", 0, "project", "appoint", "alpha", "--repo", a.app, "--asked", "give alpha a coordinator")
 	a.turn("one")
@@ -89,29 +89,6 @@ func TestGoingBackToAnOlderCorex(t *testing.T) {
 	a.is("three", "personal", true)
 	a.open("three", "again")
 	a.run("three", 0, "hub", "inbox", "--limit", "5")
-}
-
-// The ten minutes as they are, with nobody but a resting keeper to count them.
-// COREX_E2E_TEN_MINUTES=1 runs it.
-func TestTheTenMinutes(t *testing.T) {
-	if os.Getenv("COREX_E2E_TEN_MINUTES") == "" {
-		t.Skip("COREX_E2E_TEN_MINUTES=1 runs it, for ten minutes")
-	}
-	a := newHubWorld(t, world{})
-	a.sit("one", a.folder("alpha"))
-	a.run("p1", 0, "project", "appoint", "alpha", "--repo", "none", "--asked", "give alpha a coordinator")
-	n := a.run("p1", 0, "project", "send", "alpha", "--body", "look at this", "--asked", "x").seq()
-	from := time.Now()
-	h := a.handleOf("p1")
-	for a.unread(h) == 0 {
-		if time.Since(from) > 12*time.Minute {
-			t.Fatalf("p1 hears nothing\n%s", a.dump())
-		}
-		time.Sleep(time.Second)
-	}
-	t.Logf("p1 hears it %s after it was sent", time.Since(from).Round(time.Second))
-	a.hears("p1", "hub:"+n)
-	a.screen("hub:" + n)
 }
 
 // The Coordinator is the real claude, on the user's login: the scratch Hub is

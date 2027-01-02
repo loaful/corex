@@ -201,11 +201,8 @@ func (e Env) Hook(ctx context.Context, event string, kind core.Kind, loc Locatio
 }
 
 // normalize maps a harness's payload onto the fields the adapter reads.
-// Antigravity names the session conversationId. Live probing on agy v1.5.18
-// showed that Stop's continuationActive stays false even on executionNum=1
-// after a {"decision":"continue"} reply (both -p and interactive -i), so
-// treating every agy Stop as already continued remains the safe loop guard:
-// Stop blocks only for mail never yet announced and cannot loop.
+// Antigravity names the session conversationId, and a Stop that a Stop hook
+// continued continuationActive.
 func normalize(kind core.Kind, in HookInput) HookInput {
 	if kind == core.Agy {
 		if in.SessionID == "" {
@@ -214,7 +211,7 @@ func normalize(kind core.Kind, in HookInput) HookInput {
 		if in.Prompt == "" {
 			in.Prompt = in.LastUserInput
 		}
-		in.StopHookActive = true
+		in.StopHookActive = in.ContinuationActive
 	}
 	return in
 }
@@ -284,7 +281,7 @@ func (e Env) sessionStart(ctx context.Context, kind core.Kind, loc Location, in 
 	if merr == nil && len(unread) > 0 {
 		// Mark only the ids rendered in this start notice, never a re-listed
 		// inbox that could include mail arriving after render (G9).
-		e.markAnnounced(ctx, e.Paths.Root(), a.Agent, admittedIDs(unread))
+		e.markAnnounced(ctx, e.Paths.Root(), a.Agent, admittedIDs(unread), e.Now())
 	}
 	return r, nil
 }

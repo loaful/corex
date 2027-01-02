@@ -53,7 +53,7 @@ uses them so that typing is the last resort, not the only channel.
 | Codex `SessionEnd` timeout | Clamped to 3 s | executed (startup warning) |
 | Codex approval dialog | Program status `blocked`, with no `kind` in older versions and `kind=permission` (no message) in 0.180.0; the screen classifier reads the box as `typed`; both defer a doorbell | reproduced (independent review, hook-less Codex in a scratch tab) |
 | Antigravity (`agy` 1.4.2–1.5.18) program status | `app=antigravity`; `working` / `done` / `idle`, and `blocked kind=permission` with the command while it asks to run one (or a passive `"Approve plan"` banner while the `>` prompt box remains interactive). In `agy` 1.5.18, OSC 7501 stays frozen at `working` after a turn finishes whenever a non-daemon background command or schedule timer remains active (`antigravity-cli#1915`), so `OSCWorkingIsTurn` is false for agy and the hook turn ledger owns turn activity | executed (`agy` 1.4.2, 1.5.18) |
-| Antigravity hooks & title command | `~/.gemini/config/hooks.json` (or a project's `.agents/hooks.json`) maps a hook name to events `SessionStart`, `PreInvocation` (before each model call, with `invocationNum` starting at 0 each turn), `PostToolUse`, `Stop`; camelCase JSON in and out; `injectSteps` adds context, Stop `{"decision":"continue","reason":…}` keeps the turn going; no `SessionEnd`. Live probing on `agy` 1.5.18 (2026-11-26) showed: (a) cancelling a turn with Esc while a schedule timer is active fires no `Stop` hook, while the `"title"` command (`__internal pane-title --agent agy`) still transitions `agent_state` to `"idle"` with `conversation_id`, which heals stale `TurnWorking` -> `TurnIdle` immediately when the adapter's title command is enabled in `~/.gemini/antigravity-cli/settings.json` (installations with `/title off` or a foreign title command kept by `install setup` retain the profile's `max_quiet` watchdog visibility); (b) `Stop`'s `continuationActive` remained `false` on `executionNum=1` after `{"decision":"continue"}` in both `-p` and interactive `-i` modes, so the adapter keeps `StopHookActive = true` as the safe loop guard | located (`agy-customizations/docs/hooks.md`); SessionStart, PreInvocation, Stop continuation, and Esc + `title` callback executed on `agy` 1.5.18 |
+| Antigravity hooks & title command | `~/.gemini/config/hooks.json` (or a project's `.agents/hooks.json`) maps a hook name to events `SessionStart`, `PreInvocation` (before each model call, with `invocationNum` starting at 0 each turn), `PostToolUse`, `Stop`; camelCase JSON in and out; `injectSteps` adds context, Stop `{"decision":"continue","reason":…}` keeps the turn going; no `SessionEnd`. Live probing on `agy` 1.5.18 (2026-11-26) showed: (a) cancelling a turn with Esc while a schedule timer is active fires no `Stop` hook, while the `"title"` command (`__internal pane-title --agent agy`) still transitions `agent_state` to `"idle"` with `conversation_id`, which heals stale `TurnWorking` -> `TurnIdle` immediately when the adapter's title command is enabled in `~/.gemini/antigravity-cli/settings.json` (installations with `/title off` or a foreign title command kept by `install setup` retain the profile's `max_quiet` watchdog visibility); (b) `Stop`'s `continuationActive` remained `false` after `{"decision":"continue"}`, which agy fixed in 1.5.28. On `agy` 1.6.7 (2027-01-02), in both `-p` and interactive `-i` modes, it is `false` on a turn's first `Stop` (`executionNum` 0), `true` on the one after a continuation (`executionNum` 1), and `false` again at the next turn's first, so `normalize` reads it as `StopHookActive` | located (`agy-customizations/docs/hooks.md`); SessionStart, PreInvocation, and Esc + `title` callback executed on `agy` 1.5.18, Stop continuation on 1.6.7 |
 | Pi (0.84.2) extensions | A JavaScript or TypeScript file in `~/.pi/agent/extensions/` (or `pi -e <file>`) runs in Pi's process: `pi.on("session_start" / "before_agent_start" / "agent_start" / "agent_before_settle" / "agent_settled" / "session_shutdown")`, `before_agent_start` may return a `message` that joins the starting run, `pi.sendMessage(msg, { triggerTurn })` starts a turn when idle, `{ deliverAs: "steer" }` lands in a running turn, `agent_before_settle` may return `{ entries, continue: true }`; `session_shutdown.reason` is `quit`, `reload`, `new`, `resume`, or `fork`; Pi reports OSC 7501 (`app=pi`) | located (bundled docs and `types.d.ts`); every path the adapter uses executed |
 | Antigravity input box | `>` under a rule, continued to the next rule (Claude's layout with another glyph); `ctrl+u` clears it; bracketed paste + CR submits | executed |
 
@@ -1019,9 +1019,8 @@ gateway.
   answer came and the one that asked stopped with it. The watcher keeps
   `epic_stands_still` in the Hub's inbox, which rings the owner, when an
   obligation is open between two of the Epic's members, none of them works,
-  and nothing has moved for 30 minutes (`StandsStillAfter`, set at build time
-  only), or for 90 while an agent has a command running in the background
-  (`backgroundPatience`). The row says who owes what to whom and since when, and how the last
+  and either an event says that the one whose move it is will not move, or nothing has
+  moved for long. The row says who owes what to whom and since when, and how the last
   turn of the agent that owes ended when its own record says so: the error
   its transcript ends in, its stop hook's error or limit, or its departure.
   It names, quoted, what still runs in the background.
@@ -1035,9 +1034,27 @@ gateway.
   `status` may be a word on the way and settles nothing.
   No agent is written to, started, or ended for it: this is a glance for the
   owner, who decides.
+  - An event tells it at the watcher's next look (`stopsOf`): the stop hook of the one
+    whose move it is reported an error or a limit, or it left. It does not while a
+    doorbell is on its way to a member (`doorbellComing`): the mail about that very
+    error wakes the lead, and the owner hears only when the lead's turn ended with
+    nobody at work. Nor does it while an agent has a command running. A stop is the
+    agent, the cause, and the request (`stopOf`); one from before the request, or before
+    the answer the agent waited for, is none. The row is kept under the moment of the last
+    move and every stop that held by then (`standstillName`), so its owner has heard each
+    of them: none of them makes another row, also when the agent goes on and stops for
+    the same. Once the owner has sent the Epic a word after that, time tells again. What
+    stops the lead has rows of its own (`lead_turn_error`, `lead_turn_limit`,
+    `lead_departed`), and no second one here.
+  - Time tells the rest, after 30 minutes (`StandsStillAfter`, set at build time only),
+    or 90 while an agent has a command running in the background (`backgroundPatience`).
+    No event tells of a turn that ended well without the answer, of a harness that
+    hangs in its turn, of an error that no hook reported (its transcript may still
+    show it), of a doorbell that starts no turn, or of an Epic that stands still as
+    before after the owner's word to it.
   - A move is a request, an adoption or departure, a turn's start or end
     (`turn/`), a new transcript row, or the owner's word to the Epic. One row
-    is kept per standstill: none while the newest one is younger than the last
+    is kept per standstill that time tells: none while the newest one is younger than the last
     move.
   - An agent works while it is in a turn or while a call in a quiet turn has no
     result. A command it left running may be a job the Epic waits for or a
@@ -1875,10 +1892,11 @@ whichever thread fired the hook.
 | `StopFailure` (Claude Code only) | Report the turn error (below), then supervise the waker | 3 s / 2.5 s |
 | `SessionEnd` | Only from the process that holds the session's lease, and only while that lease still runs the conversation that ended: retire the handle's waker, release the lease at its epoch into `last_placement` with `depart_reason` `session_end`, drop the agent's undelivered window notes, queue "left" notes for its session-mates, and mail the Epic's lead if the session has one (a lead's own departure is kept in its Hub's inbox); nothing for a handle that holds no lease, as a retired peer or a pane refused as a duplicate does (Retiring a peer) | 3 s / 2.5 s (Codex clamps to 3 s) |
 
-**Antigravity** has no `SessionEnd` hook and no `stop_hook_active`. Its agents
-depart through collection, and its Stop hook blocks only for mail never
-announced (the adapter treats every agy stop as already continued), so a turn
-cannot loop. A Stop the user cancelled, or one caused by an error or a loop
+**Antigravity** has no `SessionEnd` hook. Its agents depart through collection.
+Its `Stop` names the loop flag `continuationActive` (`stop_hook_active`
+elsewhere): unread mail holds a turn's first stop, and the stop of a turn the
+hook continued only when new mail came, so a turn cannot loop (before agy
+1.5.28 the flag stayed `false`, and a turn held there would). A Stop the user cancelled, or one caused by an error or a loop
 limit, is never overridden. agy fires `SessionStart` only for a new
 conversation, so a conversation `/resume`d by a new agy process is first seen
 by its next `PreInvocation`; the hook's own check of the record (section 4)
@@ -2474,7 +2492,7 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 │       ├── desks/<sha256(hub dir)[:24]>/<sha256(project)[:24]>/appointment.json  the user's word that the project has a Coordinator, or had one
 │       ├── desks/<sha256(hub dir)[:24]>/<sha256(project)[:24]>/opening.json  the last Coordinator opened there, or why none was
 │       ├── desks/<sha256(hub dir)[:24]>/requests/<seq>.json  who took over the result of the task <seq> (hub take --request)
-│       ├── desks/<sha256(hub dir)[:24]>/keeper.lock, keeper-next.lock, keeper-wake  held by the Hub's project keeper, by the one that waits for it, and written by each start of one
+│       ├── desks/<sha256(hub dir)[:24]>/keeper.lock, keeper-next.lock, keeper-wake  held by the Hub's project keeper, by the one that waits for it, and the word of the last one that waited
 │       ├── sessions/<session_id>/view.json  the session's view, written whole by its watcher, with the lead's narrative and progress (epic progress)
 │       ├── sessions/<session_id>/crew.json  the crew the session works as (agent join CREW, epic open --crew)
 │       ├── sessions/<session_id>/policy.json the session's policy: Hub or Epic, lead_role and lead_handle, external writes (epic open)
@@ -2906,7 +2924,9 @@ answer to the task under a dedupe key of its own, so it is said once whoever loo
 | all of its Epics are closed | where each stands, and what its lead last handed back | `result:<seq>` | yes |
 | the appointment ended, and no Epic was opened for it | it was not done | `result:<seq>` | yes |
 | the appointment ended while an Epic is open | who is gone, and `hub take <epic>` | `gone:<seq>` | no |
-| neither an answer nor an Epic for ten minutes | who should have taken it up; the desktop is told too, once its owner heard it (`tellsDesktop`) | `late:<seq>` | no |
+| neither an answer nor an Epic, and the Coordinator that read it is gone with no other about to come | that it is gone; the desktop is told too, once its owner heard it (`tellsDesktop`) | `left:<seq>:<word>` | no |
+| nobody read it, and no Coordinator could be opened | why; the desktop already shows the task itself | `unopened:<seq>:<word>` | no |
+| neither an answer nor an Epic, and the Coordinator's turn ended in an error or at a limit after the task came, with no doorbell on its way | how its turn ended; the desktop too | `stopped:<seq>:<word>` | no |
 
 An entry that does not settle its task says `on_the_way`, as does a `hub reply` to
 a task an open Epic is for. A settled task takes no second answer: a `hub reply` to
@@ -2916,11 +2936,24 @@ Epic has no link and so no view. All of them are kept under the Epic lifecycle l
 (`keepWords`), under which an Epic opens for a task or closes, an answer to a task
 is kept, and an appointment ends, so no two of these cross. `epic close` says the
 result itself (`answerClosed`), and `project dismiss` its words; the keeper and every
-sweep of the Hub (`HubSweep`) say what one that died left. The keeper alone tells
-of a late task: with no Epic open no other process of corex runs, so it rests until
-the task's time and then looks. An end records the last entry it found
+sweep of the Hub (`HubSweep`) say what one that died left. An end records the last entry it found
 (`ended_seq`): what is kept later is a message to a project with no Coordinator, and
 so is one kept before the appointment, or sent with `--informs`.
+
+No clock decides that nobody takes a task up (`unattended`): an event does. `<word>`
+in those keys is the inbox number of the Coordinator's last reply on the way, 0 for none, so a
+Coordinator that goes on and stops again is told once, and one that said that it is on
+the task and then stops is told anew. A stop hook that reports an error or a limit of a
+Coordinator starts the keeper (`coordinatorStopped`). A process that is killed runs no
+hook, and with no Epic open no other process of corex runs; so while a task waits for a
+Coordinator the keeper rests and watches that process (`rest`). It watches the process
+and not the lease, which a harness gives up and takes again when its conversation is
+cleared. A keeper that is started meanwhile takes its place: it leaves a word of its own
+in `keeper-wake`, and the one that rests ends when it reads another word than its own. A
+doorbell is on its way while mail that wakes the agent is unread, and either no hook or
+waker has told it of that mail, or no turn of it was recorded since one did
+(`doorbellComing`). Nothing tells of a Coordinator whose turn ends well and that forgets a
+task: the task stays on the project's list and in its start notice.
 
 The word goes to whoever asked (`asker`): the project the sender held, the sender, or
 the user's desktop, as an answer always did, or whoever took the result over with
@@ -4754,7 +4787,7 @@ lifecycle alone.
 
 ```
 cmd/corex/   the v:2 nouns (agent, mail, epic, hub, crew, trust, stream, install, skill, schema, version) on one CommandSpec registry (commands.go), plus the internal callbacks hook, inject, and __internal
-internal/cli/          the CommandSpec registry: parsing (a flag's aliases parse as its name), pre-I/O validation, the caller guard, the three help tiers, schema, --input, --fields, list bounds
+internal/cli/          the CommandSpec registry: lookup (`ls` finds the command that ends in `list`), parsing (a flag's aliases parse as its name), pre-I/O validation, the caller guard, the three help tiers, schema, --input, --fields, list bounds
 internal/out/          the only writer of stdout: the v:2 envelope or text, stream frames, and the internal callbacks' protocol bytes (TestStdoutSingleWriter)
 internal/fault/        the closed set of error codes and the exit status each maps to (schema errors)
 internal/app/          entry points: observe, ask core, act (adopt, inject, announce, depart, collect, discovery, await, session watcher, its Epic view, and watchdog, summon, join, consult open|list|close and its fence, the events and panel streams); who runs a command (Caller); the hook's process ancestry (golang.org/x/sys)

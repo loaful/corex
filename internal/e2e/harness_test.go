@@ -120,8 +120,6 @@ type world struct {
 	// stand still after this long (app.StandsStillAfter); "" for the one every
 	// other world runs.
 	standsStillAfter string
-	// taskWaitsFor is the same for app.TaskWaitsFor.
-	taskWaitsFor string
 	// observeEvery is the same for app.ObserveEvery.
 	observeEvery string
 	// source is another checkout of corex to build the world's adapter from.
@@ -176,7 +174,7 @@ func newRestartableWorld(t *testing.T) *world {
 }
 
 // newWorldWith is a world with the options (restore, desktop,
-// standsStillAfter, taskWaitsFor, observeEvery, source) of o.
+// standsStillAfter, observeEvery, source) of o.
 func newWorldWith(t *testing.T, o world) *world {
 	t.Helper()
 	if testing.Short() {
@@ -216,7 +214,7 @@ func newWorldWith(t *testing.T, o world) *world {
 	// adapter names itself by that path, which a symbolic link would not do.
 	adapter := filepath.Join(t.TempDir(), "corex")
 	flags := ""
-	for name, v := range map[string]string{"StandsStillAfter": o.standsStillAfter, "TaskWaitsFor": o.taskWaitsFor, "ObserveEvery": o.observeEvery} {
+	for name, v := range map[string]string{"StandsStillAfter": o.standsStillAfter, "ObserveEvery": o.observeEvery} {
 		if v != "" {
 			flags += " -X github.com/loaful/corex/internal/app." + name + "=" + v
 		}

@@ -642,6 +642,25 @@ func TestHookOutputShapes(t *testing.T) {
 	}
 }
 
+// agyStop is the Stop payload of agy 1.6.7 as its hook reads it, recorded live
+// in print and in interactive mode: continued is whether a Stop hook's
+// {"decision":"continue"} started the model call that now ends.
+func agyStop(t *testing.T, continued bool) HookInput {
+	t.Helper()
+	n := 0
+	if continued {
+		n = 1
+	}
+	payload := fmt.Sprintf(`{"artifactDirectoryPath":"/home/u/.gemini/antigravity-cli/brain/c1","continuationActive":%t,"cwd":"/work","error":"",`+
+		`"executionNum":%d,"fullyIdle":true,"hookEventName":"Stop","lastUserInput":"Reply with the single word FIRST. Use no tools.",`+
+		`"terminationReason":"NO_TOOL_CALL","workspacePaths":["/work"]}`, continued, n)
+	var in HookInput
+	if err := json.Unmarshal([]byte(payload), &in); err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
 func TestAgyHookOutputShapes(t *testing.T) {
 	f := &fakeTerm{state: "working"}
 	e := fixture(t, f, "m1")
@@ -664,9 +683,19 @@ func TestAgyHookOutputShapes(t *testing.T) {
 	if out := hook(t, e, core.Agy, EventPreInvocation, HookInput{}); out != "{}\n" {
 		t.Fatalf("repeated or non-JSON output: %q", out)
 	}
-	// No stop_hook_active: announced mail never blocks a stop, so it cannot loop.
-	if out := hook(t, e, core.Agy, EventStop, HookInput{TerminationReason: "NO_TOOL_CALL"}); out != "{}\n" {
-		t.Fatalf("stop blocked on announced mail: %q", out)
+	var stop struct{ Decision, Reason string }
+	// Announced mail that is still unread holds the turn's first stop, and not
+	// the stop of the turn that this hook continued.
+	out = hook(t, e, core.Agy, EventStop, agyStop(t, false))
+	if json.Unmarshal([]byte(out), &stop) != nil || stop.Decision != "continue" || !strings.Contains(stop.Reason, "AMQ: 1 unread from unverified.") {
+		t.Fatalf("first stop with announced mail unread: %q", out)
+	}
+	if out := hook(t, e, core.Agy, EventStop, agyStop(t, true)); out != "{}\n" {
+		t.Fatalf("stop looped on the same mail: %q", out)
+	}
+	// The next turn's first stop is held again.
+	if out := hook(t, e, core.Agy, EventStop, agyStop(t, false)); !strings.Contains(out, `"decision":"continue"`) {
+		t.Fatalf("first stop of the next turn: %q", out)
 	}
 	if err := os.WriteFile(filepath.Join(e.Paths.Root(), "agents", "codex", "inbox", "new", "m2.md"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -675,8 +704,8 @@ func TestAgyHookOutputShapes(t *testing.T) {
 	if out := hook(t, e, core.Agy, EventStop, HookInput{TerminationReason: "USER_CANCELED"}); out != "{}\n" {
 		t.Fatalf("cancelled stop overridden: %q", out)
 	}
-	out = hook(t, e, core.Agy, EventStop, HookInput{TerminationReason: "NO_TOOL_CALL"})
-	var stop struct{ Decision, Reason string }
+	// New mail holds even a stop that was continued, once.
+	out = hook(t, e, core.Agy, EventStop, agyStop(t, true))
 	if json.Unmarshal([]byte(out), &stop) != nil || stop.Decision != "continue" || !strings.Contains(stop.Reason, "AMQ: 2 unread from unverified.") {
 		t.Fatalf("stop with new mail: %q", out)
 	}
