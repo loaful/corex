@@ -26,7 +26,7 @@ type AnnounceInput struct {
 	// Announced: ids already announced to this agent.
 	Announced map[string]bool
 	// StopHookActive: the agent is already continuing because a Stop hook
-	// blocked it (both harnesses report this on Stop).
+	// blocked it (every harness says so on Stop).
 	StopHookActive bool
 	// Idle: the agent sits at rest and only this announcement can start it
 	// (Pi's extension rescanning). Since is the time since the last
