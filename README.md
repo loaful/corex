@@ -193,7 +193,7 @@ in `1st-pi`) already expose task tracking with no extra setting.
 ## Commands
 
 Every command is a noun and a verb (`corex agent list`); no
-command keeps an earlier name. `corex --help` lists the nouns,
+command keeps an earlier name. Where a verb is `list`, `ls` is the same command. `corex --help` lists the nouns,
 `corex <noun> --help` their verbs, and `<noun> <verb> --help` the
 arguments, flags, guardrails, result, and two examples; `corex help <noun>
 [verb]` is the same page, and so is a bare `corex` or `corex <noun>`, on a

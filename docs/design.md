@@ -4754,7 +4754,7 @@ lifecycle alone.
 
 ```
 cmd/corex/   the v:2 nouns (agent, mail, epic, hub, crew, trust, stream, install, skill, schema, version) on one CommandSpec registry (commands.go), plus the internal callbacks hook, inject, and __internal
-internal/cli/          the CommandSpec registry: parsing (a flag's aliases parse as its name), pre-I/O validation, the caller guard, the three help tiers, schema, --input, --fields, list bounds
+internal/cli/          the CommandSpec registry: lookup (`ls` finds the command that ends in `list`), parsing (a flag's aliases parse as its name), pre-I/O validation, the caller guard, the three help tiers, schema, --input, --fields, list bounds
 internal/out/          the only writer of stdout: the v:2 envelope or text, stream frames, and the internal callbacks' protocol bytes (TestStdoutSingleWriter)
 internal/fault/        the closed set of error codes and the exit status each maps to (schema errors)
 internal/app/          entry points: observe, ask core, act (adopt, inject, announce, depart, collect, discovery, await, session watcher, its Epic view, and watchdog, summon, join, consult open|list|close and its fence, the events and panel streams); who runs a command (Caller); the hook's process ancestry (golang.org/x/sys)

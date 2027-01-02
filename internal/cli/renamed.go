@@ -119,7 +119,7 @@ func (c *Command) currentInput(raw string) (now, old string) {
 // refuseRenamed refuses args, which use a word of an earlier version, with the
 // command as this one takes it (current) as the next step; nil for every other
 // invocation. No old word works: two names for one thing are two things to a
-// reader.
+// reader. (`ls` for `list` is no old word: see Find.)
 func (r *Registry) refuseRenamed(args []string) *fault.Error {
 	now := r.current(args)
 	i := 0
