@@ -1,5 +1,5 @@
 import os,subprocess,time,pathlib,hashlib,tempfile,json
-repo='/Users/est9/EstProjects/rex-amq-adapter'
+repo='/Users/dev1/EstProjects/rex-amq-adapter'
 base=pathlib.Path('/tmp/rex-audit-20261112')
 probe=base/'probe-codex-02'
 def run(cmd):

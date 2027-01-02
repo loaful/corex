@@ -12,8 +12,9 @@ build:
 	go build -o bin/corex ./cmd/corex
 
 # check is the commit stage, run before every land and by ci.yml: build,
-# format, vet, the CLI contract, and the short tests under the race detector,
-# with amq.Fake in place of amq and no flush to the disk (internal/fsutil).
+# format, vet, the home directories in the files, the CLI contract, and the
+# short tests under the race detector, with amq.Fake in place of amq and no
+# flush to the disk (internal/fsutil).
 CHECK_SHARDS ?= 8
 check: static contract
 	$(MAKE) -j3 check-app check-packages check-callers
@@ -41,6 +42,7 @@ gate-parts:
 static:
 	test -z "$$(gofmt -l .)"
 	go vet ./...
+	scripts/check-home-paths.sh
 
 # contract is the black-box check of the CLI's output against a fresh build.
 contract: build
