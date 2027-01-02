@@ -262,11 +262,19 @@ func (e Env) becomeKeeper(ctx context.Context, hub string) (unlock func(), mine 
 		return nil, "", err
 	}
 	defer next()
-	if mine, err = e.Store.WakeProjectKeeper(hub); err != nil {
+	if _, err = e.Store.WakeProjectKeeper(hub); err != nil {
 		return nil, "", err
 	}
-	unlock, err = e.Store.LockProjectKeeper(ctx, hub)
-	return unlock, mine, err
+	if unlock, err = e.Store.LockProjectKeeper(ctx, hub); err != nil {
+		return nil, "", err
+	}
+	// Once more, while nobody else can be next: an earlier corex writes its word also
+	// when another waits already, and then ends, so this one would give way to nobody.
+	if mine, err = e.Store.WakeProjectKeeper(hub); err != nil {
+		unlock()
+		return nil, "", err
+	}
+	return unlock, mine, nil
 }
 
 // owedOpenings is the work of the projects of hub now, in the order it is done.
