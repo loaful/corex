@@ -1,6 +1,6 @@
 ---
 topic: endpoint
-summary: A Hub's control-plane seats that are no Rex pane: an endpoint registered for a Hub, bound to a running process, and who may do what
+summary: A Hub's control-plane seats that are no Rex pane: an endpoint registered for a Hub, bound to a running process, the delivery slot it reports, and who may do what
 ---
 # Endpoints: a Hub's seats outside Rex
 
@@ -43,6 +43,27 @@ the user's or a seat of that Hub's; another Hub's seat is refused.
 What is recorded is this machine's fact and nothing else: the Hub, the
 endpoint's id, the bound process's pid and start time, and the generation.
 `list` says whether the process a binding names is still the one it bound.
+
+## The delivery slot
+
+An occurrence in the human queue has one slot, chosen from the endpoints that
+can be told. The slot is chosen, not sent: its endpoint reports the begin
+before anything leaves, and then what became of it.
+
+```bash
+corex hub delivery <occurrence> --session <epic> --state begun --selection <token> --json
+corex hub delivery <occurrence> --session <epic> --state accepted --ref <id> --json
+corex hub delivery <occurrence> --session <epic> --state uncertain --json
+```
+
+`<occurrence>` and `<token>` (the slot's `selection`) are read from `epic
+state`, and `<epic>` is the `session_id` they were read under. Pass it on every
+call: an occurrence id is unique within its Epic alone (every Epic's first
+hand-back is `hand_back:1`). With it no other Epic is looked at: `no_intervention`
+when that Epic has no such occurrence, `epic_not_linked` when it is not the
+Hub's. Without it an id several Epics of the Hub hold, resolved and closed ones
+included, is refused `several_epics` with the Epics in `details.candidates`,
+and nothing changes.
 
 ## Who is refused, in what order
 

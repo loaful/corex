@@ -352,39 +352,94 @@ func escalateLocked(st *store.EpicState, x *store.Intervention, at time.Time, h 
 	return entered
 }
 
-// occurrenceOf finds the Epic of the Hub directory dir whose state record
-// holds the occurrence id, and the occurrence.
-func (e Env) occurrenceOf(dir, id string) (string, store.Intervention, error) {
+// occurrenceOf finds the occurrence id among the Epics of the Hub directory
+// dir, and the Epic that holds it. An occurrence id is unique within its Epic
+// alone (every Epic's first hand-back is hand_back:1), so session, the Epic it
+// is of, is what addresses it: with session named, that Epic's occurrence is
+// the one, or none is. Without it the id must be held by one Epic of the Hub;
+// an id several hold is refused (several_epics) with the Epics that hold it.
+// Every holder counts, whatever became of its occurrence or of the Epic (a
+// closed Epic keeps its Hub): the one still open is not known to be the one
+// the caller observed.
+func (e Env) occurrenceOf(dir, session, id string) (string, store.Intervention, error) {
+	none := store.Intervention{}
 	if id == "" {
-		return "", store.Intervention{}, refusal(fault.FailedPrecondition, "no_occurrence", "an occurrence id is needed: what `epic state` names (lead_question:<occurrence>)")
+		return "", none, refusal(fault.FailedPrecondition, "no_occurrence", "an occurrence id is needed: what `epic state` names (lead_question:<occurrence>)")
+	}
+	if session != "" {
+		ok, err := e.hubHoldsEpic(dir, session)
+		if err != nil {
+			return "", none, err
+		}
+		if !ok {
+			return "", none, refused(fmt.Sprintf("the occurrence %s of %s in the Hub %s", id, session, dir), core.Decision{Reason: core.ReasonNotLinked})
+		}
+		st, _, err := e.Store.EpicStateOf(session)
+		if err != nil {
+			return "", none, err
+		}
+		x := st.Intervention(id)
+		if x == nil {
+			return "", none, refusal(fault.NotFound, "no_intervention", "the Epic %s has no occurrence %s", session, id).
+				WithNext("corex epic state " + session)
+		}
+		return session, *x, nil
 	}
 	states, err := e.Store.EpicStates()
 	if err != nil {
-		return "", store.Intervention{}, err
+		return "", none, err
 	}
+	var found store.Intervention
+	var holders []string
 	for i := range states {
-		st := states[i]
-		x := st.Intervention(id)
+		x := states[i].Intervention(id)
 		if x == nil {
 			continue
 		}
-		dirs, err := e.hubTargets(st.SessionID)
+		ok, err := e.hubHoldsEpic(dir, states[i].SessionID)
 		if err != nil {
-			return "", store.Intervention{}, err
+			return "", none, err
 		}
-		if !slices.ContainsFunc(dirs, func(d string) bool { return sameHubDir(d, dir) }) {
-			continue
+		if ok {
+			found, holders = *x, append(holders, states[i].SessionID)
 		}
-		return st.SessionID, *x, nil
 	}
-	return "", store.Intervention{}, refusal(fault.NotFound, "no_intervention", "the Hub %s has no occurrence %s", dir, id).
-		WithNext("corex epic state --all")
+	switch len(holders) {
+	case 0:
+		return "", none, refusal(fault.NotFound, "no_intervention", "the Hub %s has no occurrence %s", dir, id).
+			WithNext("corex epic state --all")
+	case 1:
+		return holders[0], found, nil
+	}
+	return "", none, refusal(fault.Conflict, "several_epics", "%d Epics of the Hub %s have an occurrence %s: name the Epic with --session", len(holders), dir, id).
+		With("candidates", holders).
+		WithHint("run the same command again with --session set to the Epic the occurrence was read from, one of details.candidates")
+}
+
+// hubHoldsEpic reports whether the Hub directory dir is one of the Epic
+// session's, a closed Epic's included: its close takes its links away and
+// archives them (ClosedLinks), so a Hub it was linked to held it as its own.
+func (e Env) hubHoldsEpic(dir, session string) (bool, error) {
+	dirs, err := e.hubTargets(session)
+	if err != nil {
+		return false, err
+	}
+	lc, _, err := e.Store.EpicLifecycle(session)
+	if err != nil {
+		return false, err
+	}
+	for _, l := range lc.ClosedLinks {
+		dirs = append(dirs, e.linkHubDir(l))
+	}
+	return slices.ContainsFunc(dirs, func(d string) bool { return sameHubDir(d, dir) }), nil
 }
 
 // InterventionClaimRequest is what `corex hub claim` asks: the occurrence to
-// claim, in the Hub named.
+// claim, in the Hub named. Session is the Epic the occurrence is of; "" is the
+// one Epic of the Hub that holds the id (occurrenceOf).
 type InterventionClaimRequest struct {
 	Hub        string
+	Session    string
 	Occurrence string
 	DryRun     bool
 }
@@ -433,7 +488,7 @@ func (e Env) ClaimIntervention(ctx context.Context, getenv func(string) string, 
 		return InterventionClaimResult{}, refusal(fault.FailedPrecondition, "no_hub", "an occurrence is claimed within its Hub, and none was named").
 			WithNext("corex hub list")
 	}
-	session, it, err := e.occurrenceOf(dir, r.Occurrence)
+	session, it, err := e.occurrenceOf(dir, r.Session, r.Occurrence)
 	if err != nil {
 		return InterventionClaimResult{}, err
 	}
@@ -805,9 +860,12 @@ func claimLapsed(c store.InterventionClaim, at time.Time) bool {
 }
 
 // InterventionEscalateRequest is what `corex hub escalate` asks: the
-// occurrence, and the handoff the owner leaves the human queue.
+// occurrence, and the handoff the owner leaves the human queue. Session is the
+// Epic the occurrence is of; "" is the one Epic of the Hub that holds the id
+// (occurrenceOf).
 type InterventionEscalateRequest struct {
 	Hub        string
+	Session    string
 	Occurrence string
 	Summary    string
 	Choices    []string
@@ -860,7 +918,7 @@ func (e Env) EscalateIntervention(ctx context.Context, getenv func(string) strin
 	if strings.TrimSpace(r.Summary) == "" {
 		return InterventionEscalateResult{}, refusal(fault.FailedPrecondition, "no_summary", "an escalation leaves a handoff: say what the human queue is asked (--summary)")
 	}
-	session, it, err := e.occurrenceOf(dir, r.Occurrence)
+	session, it, err := e.occurrenceOf(dir, r.Session, r.Occurrence)
 	if err != nil {
 		return InterventionEscalateResult{}, err
 	}
@@ -973,9 +1031,11 @@ func handBackSeqName(hb store.HandBack, has bool) string {
 
 // DeliveryRequest is what `corex hub delivery` asks: the occurrence whose
 // delivery slot the caller's endpoint is working, and what it says of the
-// attempt.
+// attempt. Session is the Epic the occurrence is of; "" is the one Epic of the
+// Hub that holds the id (occurrenceOf).
 type DeliveryRequest struct {
 	Hub        string
+	Session    string
 	Occurrence string
 	// State is what the endpoint says of the attempt: begun (the begin CAS:
 	// the slot is still the choice the endpoint observed — the same
@@ -1041,7 +1101,7 @@ func (e Env) ReportDelivery(ctx context.Context, getenv func(string) string, r D
 	default:
 		return DeliveryResult{}, refusal(fault.FailedPrecondition, "bad_delivery_state", "the delivery state is %s, %s, or %s", store.SlotBegun, store.SlotAccepted, store.SlotUncertain)
 	}
-	session, it, err := e.occurrenceOf(dir, r.Occurrence)
+	session, it, err := e.occurrenceOf(dir, r.Session, r.Occurrence)
 	if err != nil {
 		return DeliveryResult{}, err
 	}

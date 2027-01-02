@@ -38,6 +38,30 @@ box = ["empty", "draft"]
 without_dialog = true
 effect = "at_rest"
 
+# The question agy 1.6.7 asks in a folder its trustedWorkspaces does not name,
+# with "Yes, I trust this folder" preselected: Enter would save the trust. The
+# adapter starts agy with --settings carrying the folder's trust
+# (internal/trust), so the screen shows where that was not done. It is the
+# question or the answer, each a row of its own, with the menu they belong to:
+# the other choice or the row of keys. Without a menu, or over a box of any
+# kind, they are only text.
+[[dialogs]]
+id = "agy.trust_folder"
+kind = "trust"
+trust = "folder"
+region = "whole"
+unless_box = ["empty", "draft"]
+match = { all = [
+  { any = [
+    { line_regex = '^ ?Do you trust the contents of this project\? ?$' },
+    { line_regex = '^ ?(> )?Yes, I trust this folder ?$' },
+  ] },
+  { any = [
+    { line_regex = '^ ?(> )?No, exit ?$' },
+    { line_regex = '^ ?↑/↓ navigate · enter confirm ?$' },
+  ] },
+] }
+
 [[states]]
 name = "box_empty"
 [[states]]
@@ -60,4 +84,3 @@ name = "sign_in_menu"
 name = "signing_in"
 [[states]]
 name = "trust_folder"
-unsupported = "no rex capture of an agy folder-trust dialog exists; the adapter starts agy with --settings carrying the folder's trust (internal/trust), and the only earlier test borrowed Codex's phrase"

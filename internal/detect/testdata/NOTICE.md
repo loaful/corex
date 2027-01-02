@@ -36,6 +36,9 @@ working, with a queued prompt, and with an unsent draft.
 `rex-*.ansi` were captured from Rex 0.0.1792158932 (`rex capture --format=vt`)
 with Claude Code 2.1.303 and Codex 0.163.0: an empty box showing the
 placeholder hint, an unsent draft, and Claude's AskUserQuestion dialog.
+`rex-*-trust-folder*.ansi` were captured the same way from Claude Code 2.1.358,
+codex-cli 0.180.0, and agy 1.6.7, each started in a new folder; the folder's
+path is replaced, and the user's own status line is taken out of agy's.
 
 `synthetic-*.ansi` are written by hand or edited from the captures above
 (`fixtures.toml` names each one's provenance and what was changed): dialogs

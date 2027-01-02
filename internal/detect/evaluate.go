@@ -619,7 +619,7 @@ func (c compiled) eval(region string) (string, bool) {
 	case c.lineRe != nil:
 		for _, l := range strings.Split(region, "\n") {
 			if m := c.lineRe.FindString(l); c.lineRe.MatchString(l) {
-				return m, true
+				return strings.TrimSpace(m), true
 			}
 		}
 		return "", false

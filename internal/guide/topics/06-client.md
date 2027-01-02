@@ -116,20 +116,20 @@ claim of another: `intervention_claimed`). With no live owner it enters the
 human queue at open; a `human_only` occurrence enters it at once.
 
 ```bash
-corex hub claim <occurrence> --json
-corex hub escalate <occurrence> --summary "needs the user's call" --checks-ok
-corex hub delivery <occurrence> --state begun --selection <token> --json
+corex hub claim <occurrence> --session <epic> --json
+corex hub escalate <occurrence> --session <epic> --summary "needs the user's call" --checks-ok
 ```
+
+An id is unique within its Epic alone (each has a `hand_back:1`): always pass
+`--session`, the Epic it was read from. Without it an id several Epics of the
+Hub hold, even closed, is refused `several_epics`.
 
 `hub escalate`, a route proving no owner, the owner's seat departing, the end
 of the turn that took it up (the claim binds the occurrence to that turn), and
 the ceiling (`hard_deadline`: 30 minutes from open, never extended) each
 escalate in one commit: the occurrence enters the human queue, `work_epoch`
 advances, the claim is cleared, a factual `handoff` is attached, and one slot
-is chosen from the endpoints that can be told. The slot is chosen, not sent:
-the endpoint's begin CAS names the slot's `selection` (from `epic state`)
-before anything leaves, then `--state accepted --ref <id>` or `--state
-uncertain`.
+is chosen from the endpoints that can be told (topic `endpoint`).
 
 ## Epics a client program opened
 
